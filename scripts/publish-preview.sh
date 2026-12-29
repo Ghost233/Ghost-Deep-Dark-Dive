@@ -6,6 +6,10 @@ set -euo pipefail
     echo "预览包仅由 GitHub 托管的发布任务上传。" >&2
     exit 2
 }
+[[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 && "$(uname -m)" == arm64 ]] || {
+    echo "发布任务必须在原生 Apple 芯片 Mac 上运行。" >&2
+    exit 2
+}
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$EXPECTED_SUM" =~ ^[0-9a-f]{64}$ ]]
 export GH_REPO="$GITHUB_REPOSITORY"
 [[ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" == "$SOURCE_COMMIT" ]]

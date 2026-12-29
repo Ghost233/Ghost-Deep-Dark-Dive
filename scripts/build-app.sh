@@ -9,6 +9,7 @@ cd "${2:-$(dirname "$0")/..}"
 
 identity="${CODESIGN_IDENTITY:-}"
 if [[ "${1:-}" == "--preview" ]]; then
+    [[ "$(uname -m)" == arm64 ]] || { echo "请使用原生 Apple 芯片 Mac 构建预览版。" >&2; exit 1; }
     identity="-"
 elif [[ -z "$identity" ]]; then
     identity="$(security find-identity -v -p codesigning | awk '/"Apple Development:/ { print $2 }')"
@@ -21,13 +22,8 @@ elif [[ "$identity" == "-" ]]; then
     exit 1
 fi
 
-build_flags=(-c release)
-if [[ "$identity" == "-" ]]; then
-    # Keep the public target fixed even on an Intel macOS runner.
-    build_flags+=(--arch arm64)
-fi
-swift build "${build_flags[@]}" --product DeepDarkDive
-bin="$(swift build "${build_flags[@]}" --show-bin-path)"
+swift build -c release --product DeepDarkDive
+bin="$(swift build -c release --show-bin-path)"
 mkdir -p dist
 stage="$(mktemp -d "$PWD/dist/.package.XXXXXXXX")"
 mounted=""

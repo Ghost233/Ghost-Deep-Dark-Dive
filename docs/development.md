@@ -29,9 +29,9 @@ swift test --no-parallel
 
 ## GitHub Actions 发布
 
-[预览版工作流](../.github/workflows/preview.yml)在推送 `v主版本.次版本.补丁号` 标签时运行。标签须与 `CFBundleShortVersionString` 对应，版本记录写在 [CHANGELOG.md](../CHANGELOG.md) 的同名版本小节。也可在 [Actions 页面](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/actions/workflows/preview.yml) 从 `main` 手动选择已有标签重新构建，不需要改写标签。默认使用 Apple 芯片运行器。若排队超时，可在手动运行时选 `macos-26-intel`，由 GitHub 的 Intel Mac 运行原生测试并交叉编译 arm64 应用。两条路径都只发布 Apple 芯片版 DMG。
+[预览版工作流](../.github/workflows/preview.yml)在推送 `v主版本.次版本.补丁号` 标签时运行。标签须与 `CFBundleShortVersionString` 对应，版本记录写在 [CHANGELOG.md](../CHANGELOG.md) 的同名版本小节。也可在 [Actions 页面](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/actions/workflows/preview.yml) 从 `main` 手动选择已有标签重新构建，不需要改写标签。
 
-macOS 托管运行器从标签导出应用源码，先执行 `swift test --no-parallel`，避免多组计时测试同时争用主线程，再用工作流所在提交的打包脚本生成并挂载验证 DMG。这样也能为引入工作流之前的标签打包。构建任务只读仓库。单独的发布任务下载同一次运行生成的文件，核对源码提交和 SHA-256，然后更新 GitHub 预发布、回下载核验附件。发布页附有构建记录。只上传 DMG 和校验文件，本机开发证书留在本机。
+构建与发布都只使用 GitHub 托管的 Apple 芯片 Mac（arm64），启动时核对运行器类型和本机架构。构建任务从标签导出应用源码，先执行 `swift test --no-parallel`，避免多组计时测试同时争用主线程，再用工作流所在提交的打包脚本生成并挂载验证 DMG。构建任务只读仓库。单独的发布任务下载同一次运行生成的文件，核对源码提交和 SHA-256，然后更新 GitHub 预发布、回下载核验附件。发布页附有构建记录。只上传 DMG 和校验文件，本机开发证书留在本机。
 
 ## 工程目录
 
