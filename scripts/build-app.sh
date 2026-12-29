@@ -21,8 +21,13 @@ elif [[ "$identity" == "-" ]]; then
     exit 1
 fi
 
-swift build -c release --product DeepDarkDive
-bin="$(swift build -c release --show-bin-path)"
+build_flags=(-c release)
+if [[ "$identity" == "-" ]]; then
+    # Keep the public target fixed even on an Intel macOS runner.
+    build_flags+=(--arch arm64)
+fi
+swift build "${build_flags[@]}" --product DeepDarkDive
+bin="$(swift build "${build_flags[@]}" --show-bin-path)"
 mkdir -p dist
 stage="$(mktemp -d "$PWD/dist/.package.XXXXXXXX")"
 mounted=""

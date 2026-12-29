@@ -10,6 +10,13 @@ on:
         description: Existing preview tag, for example v0.1.0
         required: true
         type: string
+      runner:
+        description: GitHub-hosted build machine (DMG is always arm64)
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-26-intel
 
 permissions:
   contents: read
@@ -24,7 +31,7 @@ env:
 jobs:
   build:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 25
     outputs:
       commit: ${{ steps.source.outputs.commit }}
