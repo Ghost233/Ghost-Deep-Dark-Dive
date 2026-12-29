@@ -269,6 +269,29 @@ extension Analysis {
         return directFacts(in: remaining, excluding: []) == remaining ? remaining : nil
     }
 
+    /// An exact row previously published for this request establishes relevance without another model call.
+    package var confirmedItemChange: String? {
+        guard mission.itemized, !retrospective, observation.source == "AX", observation.images.isEmpty,
+            Feedback.suggested(mission.instruction) == .continuous,
+            !mission.hasNumericConstraint,
+            let change = singleChange, change.numeric, let to = change.after
+        else { return nil }
+        let (before, after) = observation.comparisonLines(from: previousText, for: mission)
+        guard let i = before.indices.first(where: { before[$0] != after[$0] }) else { return nil }
+        let old = Self.factKey(before[i], ax: true)
+        let new = Self.factKey(after[i], ax: true)
+        guard new.hasSuffix(to),
+            recent.contains(where: { message in
+                message.split(whereSeparator: \.isNewline).contains { line in
+                    let text = String(line)
+                    return Self.factKey(text) == old || Self.reading(in: text)?.new == old
+                }
+            })
+        else { return nil }
+        let fact = String(new.dropLast(to.count)) + change.label
+        return directFacts(in: fact, excluding: []) == fact ? fact : nil
+    }
+
     static func factKey(_ line: String, ax: Bool = false) -> String {
         var text = line[...]
         if ax, let space = line.firstIndex(of: " "), ["Row", "StaticText", "Button"].contains(line[..<space]) {

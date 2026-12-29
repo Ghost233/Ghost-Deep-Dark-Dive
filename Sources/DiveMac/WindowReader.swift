@@ -36,6 +36,9 @@ package protocol SampleSource: Sendable {
 package actor WindowReader: SampleSource {
     private let target: Target
     private let mode: ReadMode
+    private let forControl: Bool
+    private var supplementing = false
+    private var supplementalOCR = SupplementalOCR()
     private let ax = AccessibilityReader()
     private var filter: SCContentFilter?
     private var difference = FrameFilter()
@@ -43,9 +46,10 @@ package actor WindowReader: SampleSource {
     private var cachedOCR = ""
     private var stopped = false
 
-    package init(target: Target, mode: ReadMode) {
+    package init(target: Target, mode: ReadMode, forControl: Bool = false) {
         self.target = target
         self.mode = mode
+        self.forControl = forControl
     }
 
     package func stop() {
@@ -57,6 +61,7 @@ package actor WindowReader: SampleSource {
     func clearFrame() {
         filter = nil
         difference = FrameFilter()
+        supplementalOCR = SupplementalOCR()
         cachedImage = nil
         cachedOCR = ""
     }
@@ -88,10 +93,16 @@ package actor WindowReader: SampleSource {
             axIssue = problem
         }
         let visual = mode == .visual || (mode == .automatic && !reading.hasBody && !reading.secure)
+        let supplement = !forControl && reading.needsSupplement(mode: mode, screen: Permissions.screen)
+        if supplementing != supplement {
+            clearFrame()
+            supplementing = supplement
+        }
         var parts = [String]()
         var source = [String]()
         var notes = [String]()
         if reading.partial { notes.append("AX 仅读取部分内容") }
+        if reading.clippedRows { notes.append("未计入被裁切的列表行") }
         if reading.secure { notes.append("已跳过安全输入框") }
         if !reading.text.isEmpty {
             parts.append(reading.text)
@@ -99,7 +110,7 @@ package actor WindowReader: SampleSource {
         }
         var image: Data?
         var visualChanged = false
-        if visual {
+        if visual || supplement {
             guard !reading.secure else { throw CaptureProblem.protectedField }
             guard Permissions.screen else {
                 if axIssue == .ambiguous { throw CaptureProblem.ambiguous }
@@ -111,31 +122,41 @@ package actor WindowReader: SampleSource {
                 guard !stopped, Permissions.screen else { throw CaptureProblem.noScreen }
                 _ = try currentTarget()
             }
-            let frame: CGImage
-            do {
-                frame = try await takeImage(window)
-                try Task.checkCancellation()
-                guard !stopped else { throw CancellationError() }
-                visualChanged = try difference.changed(frame)
-            } catch {
-                // ScreenCaptureKit can fail mid-frame if the window just went off screen.
-                // Distinguish confirmed invisibility from a real capture or permission error.
-                try Task.checkCancellation()
-                guard !stopped else { throw CancellationError() }
-                guard Permissions.screen else { throw CaptureProblem.noScreen }
-                _ = try currentTarget()
-                throw error
+            if !supplement || useOCR {
+                do {
+                    let frame = try await takeImage(window)
+                    try Task.checkCancellation()
+                    guard !stopped else { throw CancellationError() }
+                    let changed = try difference.changed(frame)
+                    if supplement {
+                        cachedOCR = supplementalOCR.text(
+                            at: start, changes: difference.changedAreas, motion: difference.movingAreas
+                        ) {
+                            try VisionReader.lines(frame)
+                        }
+                    } else if changed {
+                        visualChanged = true
+                        cachedOCR = useOCR ? (try? VisionReader.recognize(frame)) ?? "" : ""
+                        cachedImage = cachedOCR.count < 8 ? try VisionReader.jpeg(frame) : nil
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    guard !stopped else { throw CancellationError() }
+                    guard Permissions.screen else { throw CaptureProblem.noScreen }
+                    _ = try currentTarget()
+                    // Optional OCR must not discard readable AX content or reuse a failed frame.
+                    guard supplement else { throw error }
+                    clearFrame()
+                }
+                let ocr = supplement ? reading.supplement(from: cachedOCR) : cachedOCR
+                if !ocr.isEmpty {
+                    let labelled = reading.text.isEmpty ? ocr : "OCR " + ocr.replacing("\n", with: "\nOCR ")
+                    parts.append(supplement ? "【同一窗口的 OCR 补充，可能与上文重复】\n" + labelled : labelled)
+                    source.append("OCR")
+                }
+                if !supplement { image = cachedImage }
+                if image != nil { source.append("画面") }
             }
-            if visualChanged {
-                cachedOCR = useOCR ? (try? VisionReader.recognize(frame)) ?? "" : ""
-                cachedImage = cachedOCR.count < 8 ? try VisionReader.jpeg(frame) : nil
-            }
-            if !cachedOCR.isEmpty {
-                parts.append(cachedOCR)
-                source.append("OCR")
-            }
-            image = cachedImage
-            if image != nil { source.append("画面") }
             if axIssue != nil { notes.append("仅能读取窗口画面") }
         } else {
             guard !parts.isEmpty else { throw CaptureProblem.empty }
@@ -147,17 +168,18 @@ package actor WindowReader: SampleSource {
             clearFrame()
             throw CaptureProblem.moving
         }
-        if visual && !Permissions.screen { throw CaptureProblem.noScreen }
+        if (visual || supplement) && !Permissions.screen { throw CaptureProblem.noScreen }
         if source.contains("AX") && !Permissions.permitsAX(target) { throw CaptureProblem.noAX }
         let title = reading.title.isEmpty ? checked.label : checked.app + " · " + reading.title
         let body = parts.joined(separator: "\n")
-        if body.count > 16000 { notes.append("只保留最近的文字") }
+        if body.count > 16000 { notes.append("长内容已节选") }
         let observation = WindowSnapshot(
             body, at: start, source: source.joined(separator: " + "),
             jpeg: image, coverage: notes.joined(separator: " · "),
             hasTextEvidence: image == nil || reading.hasBody,
             recurringMotion: mode == .visual && visualChanged && reading.hasBody && difference.recurringMotion,
-            windowIDs: [target.id])
+            windowIDs: [target.id],
+            listRows: forControl ? [] : reading.lines.filter { $0.hasPrefix("Row ") })
         return Sample(
             observation: observation, window: title, readTime: ProcessInfo.processInfo.systemUptime - start,
             nodes: reading.lines.count, visualChanged: visualChanged)

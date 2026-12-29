@@ -18,6 +18,11 @@ enum SettingsPage: String, CaseIterable {
 final class Desk {
     let monitor = Monitor(keepTurnsAfterStop: true)
     var targets: [Target] = []
+    private var openingTask: Task<Void, Never>?
+    private(set) var openingText = ""
+    private(set) var candidates: [ApplicationChoice] = []
+    private(set) var idleStatus = "待命"
+    var opening: Bool { !openingText.isEmpty }
     var scope: Scope = .desktop {
         didSet {
             if oldValue != scope {
@@ -202,13 +207,21 @@ final class Desk {
 
     // Only the user's own text may suggest a safer start. The button names the switch before it happens.
     var keepControl = false
+    var openRequest: ApplicationRequest? {
+        scope == .desktop && mode.acts ? ApplicationRequest(prompt) : nil
+    }
+
     var startMode: RunMode {
         guard mode.acts, !keepControl else { return mode }
+        if let opening = openRequest {
+            guard !opening.task.isEmpty, !ApplicationRequest.requestsInput(opening.task) else { return mode }
+            return mode.isBackground ? .follow : .watch
+        }
         let request = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
             request.contains(
-                /^(?:(?:请)?(?:帮我)?(?:持续|一直|只|仅)?(?:观察|盯着|留意|监控|关注)|(?i:(?:please )?(?:watch|monitor|keep an eye on)\b))/
-            ), !request.contains(/点击|按下|方向键|翻页|通关|操作按钮|(?i:\b(?:click|press|play)\b)/)
+                /^(?:(?:请)?(?:帮我)?(?:持续|一直|只|仅)?(?:观察|盯着|留意|监控|关注|查看|看看|看一下)|(?i:(?:please )?(?:watch|monitor|check|keep an eye on)\b))/
+            ), !ApplicationRequest.requestsInput(request)
         else { return mode }
         return mode.isBackground ? .follow : .watch
     }
@@ -218,6 +231,15 @@ final class Desk {
     }
 
     var hint: String {
+        if let request = openRequest {
+            guard request.validName else { return "请用应用名称，不能打开网址或文件路径。" }
+            let first =
+                mode.isBackground
+                ? "在后台连接「\(request.name)」，不会切换前台或启动新应用。"
+                : "将切到「\(request.name)」，未运行时会打开本机已安装的应用。"
+            if request.task.isEmpty { return first + "没有后续要求，不读取内容。" }
+            return first + (startMode.acts ? "随后只向确认的窗口发送操作。" : "随后只读观察，看不全时继续等待。")
+        }
         if startMode != mode {
             let scopeHint = scope == .desktop ? "如只看一个应用，请从「整个桌面」选中它。" : ""
             return "这条指令像是持续观察。切换后只回文字，提醒后会继续观察。" + scopeHint
@@ -237,10 +259,15 @@ final class Desk {
         return targets.filter { seen.insert($0.pid).inserted }
     }
 
-    var needsScreen: Bool { reading == .visual || scope == .desktop && !mode.isBackground }
+    var readsDesktop: Bool { scope == .desktop && openRequest == nil && !mode.isBackground }
+    var needsScreen: Bool { reading == .visual || readsDesktop }
 
     var permissionHint: String? {
-        if scope == .desktop && !mode.isBackground && reading == .ax {
+        if let request = openRequest {
+            if !request.validName { return "请填写要打开的应用名称。" }
+            if request.task.isEmpty { return nil }
+        }
+        if readsDesktop && reading == .ax {
             return "仅 AX 需要指定应用。要看整个桌面，请选择自动或图文。"
         }
         if needsScreen && !canReadPixels { return "需要屏幕录制权限，才能查看当前画面。" }
@@ -251,20 +278,30 @@ final class Desk {
     }
 
     var actionTitle: String {
+        if let request = openRequest {
+            let verb = mode.isBackground ? "连接" : "打开"
+            if request.task.isEmpty { return verb + "应用" }
+            return verb + (startMode.acts ? "并操作（实验性）" : "并开始只读观察")
+        }
+        if monitor.session.status == .paused {
+            return mode.acts ? "继续" + mode.rawValue + "（实验性）" : "继续观察"
+        }
         if startMode != mode { return "改用" + startMode.rawValue + "并开始" }
         if mode.acts { return "开始" + mode.rawValue + "（实验性）" }
-        if monitor.session.status == .paused { return "继续观察" }
         return "开始观察"
     }
 
     var targetLabel: String { monitor.sample?.window ?? scope.label }
     var ready: Bool {
-        !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !opening && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && openRequest?.validName != false
     }
 
     var status: (String, Color) {
-        switch monitor.session.status {
-        case .stopped: ("待命", .secondary)
+        if opening { return (candidates.isEmpty ? "启动中" : "待选择", .orange) }
+        return switch monitor.session.status {
+        case .stopped:
+            (monitor.lastNotice != nil ? "已结束" : idleStatus, idleStatus == "未启动" ? .orange : .secondary)
         case .paused: ("已暂停", .orange)
         case .waiting: (monitor.catchUpStatus?.label ?? (reading == .automatic ? "准备识别" : "正在读取"), .orange)
         case .analyzing:
@@ -280,7 +317,9 @@ final class Desk {
                 ("正在分析", .dive)
             }
         case .observing, .unchanged:
-            if monitor.sample?.observation.localStatus != nil || monitor.lastNotice?.kind == .waiting {
+            if monitor.waitingDetail != nil {
+                ("等待新内容", .orange)
+            } else if monitor.sample?.observation.localStatus != nil || monitor.lastNotice?.kind == .waiting {
                 ("等待目标", .orange)
             } else {
                 (mode.acts ? "实验操作中" : "观察中", mode.acts ? .operation : .green)
@@ -309,6 +348,8 @@ final class Desk {
     }
 
     private func editing() {
+        cancelOpening()
+        idleStatus = "待命"
         issue = ""
         if monitor.active { monitor.pause() }
     }
@@ -412,9 +453,84 @@ final class Desk {
         return { input in try await client.decide(input, api: route.api, layer: layer) }
     }
 
+    func cancelOpening() {
+        openingTask?.cancel()
+        openingTask = nil
+        openingText = ""
+        candidates = []
+    }
+
     func start() {
-        guard !showsWelcome, ready, !checking, availableModes.contains(mode) else { return }
+        guard !showsWelcome, ready, !checking, !monitor.active, availableModes.contains(mode) else { return }
+        if let request = openRequest {
+            open(request)
+            return
+        }
         useStartMode()
+        startSession(prompt)
+    }
+
+    func choose(_ choice: ApplicationChoice) {
+        guard let request = openRequest, let selected = candidates.first(where: { $0.id == choice.id }) else {
+            return
+        }
+        open(request, choice: selected)
+    }
+
+    private func open(_ request: ApplicationRequest, choice: ApplicationChoice? = nil) {
+        guard experimentalControls, mode.acts else { return }
+        monitor.stop()
+        cancelOpening()
+        guard !Permissions.locked else {
+            idleStatus = "未启动"
+            issue = CaptureProblem.locked.localizedDescription
+            return
+        }
+        issue = ""
+        let front = !mode.isBackground
+        let next = startMode
+        openingText = "正在查找「\(request.name)」…"
+        openingTask = Task {
+            do {
+                let selected: ApplicationChoice
+                if let choice {
+                    selected = choice
+                } else {
+                    let matches = try await request.candidates(front: front)
+                    try Task.checkCancellation()
+                    guard matches.count == 1, let only = matches.first else {
+                        candidates = matches
+                        openingText = "找到多个「\(request.name)」，请选择本次要使用的应用。"
+                        openingTask = nil
+                        return
+                    }
+                    selected = only
+                }
+                openingText = front ? "正在打开「\(request.name)」…" : "正在连接「\(request.name)」…"
+                let target = try await selected.connect(for: next, needsWindow: !request.task.isEmpty)
+                try Task.checkCancellation()
+                openingTask = nil
+                openingText = ""
+                guard let target else {
+                    idleStatus = front ? "已打开" : "已连接"
+                    return
+                }
+                scope = .application(target)
+                mode = next
+                prompt = request.task
+                startSession(request.task)
+            } catch {
+                guard !Task.isCancelled else { return }
+                openingTask = nil
+                openingText = ""
+                idleStatus = "未启动"
+                issue = error.localizedDescription
+            }
+        }
+    }
+
+    private func startSession(_ instruction: String) {
+        idleStatus = "未启动"
         do {
             let endpoint = try Endpoint(address, model: model)
             guard !Permissions.locked else { throw CaptureProblem.locked }
@@ -430,7 +546,7 @@ final class Desk {
             let client = ModelClient(endpoint: endpoint, settings: modelSettings) { [weak monitor] event in
                 monitor?.received(event)
             }
-            let mission = Mission(prompt.trimmingCharacters(in: .whitespacesAndNewlines), feedback: feedback)
+            let mission = Mission(instruction.trimmingCharacters(in: .whitespacesAndNewlines), feedback: feedback)
             let scriptEnabled = decisions.scriptEnabled
             let screener: Reviewer?
             let reviewer: Reviewer?
@@ -449,7 +565,7 @@ final class Desk {
                     mission, scope: scope, mode: mode, reading: reading, client: client,
                     scriptEnabled: scriptEnabled, screen: screener, review: reviewer)
             } else {
-                let source = ScopeReader(scope, mode: mode, reading: reading, instruction: prompt)
+                let source = ScopeReader(scope, mode: mode, reading: reading, instruction: instruction)
                 monitor.start(
                     mission, source: source, target: scope.label,
                     resume: monitor.session.status == .paused, scriptEnabled: scriptEnabled,
@@ -477,6 +593,8 @@ final class Desk {
     }
 
     func stop() {
+        idleStatus = opening || monitor.active || monitor.session.status == .paused ? "已停止" : "待命"
+        cancelOpening()
         keepControl = false
         monitor.stop()
         showsTurns = false

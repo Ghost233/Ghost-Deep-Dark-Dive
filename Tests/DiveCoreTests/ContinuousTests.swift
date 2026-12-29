@@ -549,3 +549,66 @@ extension LiveMonitorTests {
         #expect(monitor.active && monitor.reviewCallsPerMinute == 0)
     }
 }
+
+extension LiveMonitorTests {
+    @Test("遮挡后重新读取相同的已发布文字不用再推理，实际有变化时仍然出卡")
+    func identicalAfterReturn() async throws {
+        let source = LiveSource()
+        let monitor = Monitor()
+        monitor.start(Mission("观察变化", feedback: .continuous), source: source) { job, _ in
+            Inference(text: job.observation.text, firstToken: nil, total: 0)
+        }
+        defer { monitor.stop() }
+        try await until { monitor.lastNotice?.body == "阶段 A" }
+        for text in ["阶段 A", "阶段 A", "阶段 B"] {
+            let prior = try #require(monitor.sample?.observation.capturedAt)
+            await source.change("", unavailable: true)
+            monitor.refreshSoon()
+            try await until { monitor.lastNotice?.kind == .waiting }
+            await source.change(text)
+            monitor.refreshSoon()
+            try await until { monitor.sample?.observation.text == text && monitor.session.status == .observing }
+            let fresh = try #require(monitor.sample?.observation.capturedAt)
+            #expect(fresh > prior)
+            #expect(monitor.callsPerMinute == (text == "阶段 A" ? 1 : 2))
+            #expect(monitor.lastNotice?.kind != .waiting)
+        }
+        #expect(monitor.session.messages.map(\.text) == ["阶段 A", "阶段 B"])
+    }
+}
+
+extension LiveMonitorTests {
+    @Test("逐项观察时，已汇报行的明确读数变化在本机核对，未确认对象仍由模型判断")
+    func confirmedItemChanges() async throws {
+        let source = LiveSource()
+        let monitor = Monitor()
+        defer { monitor.stop() }
+        let raw = #"{"decision":"silent","message":"其他对象变为 99%"}"#
+        await source.change("Row 北区 · 蓄水 37%\nRow 南区 · 蓄水 68%")
+        monitor.start(Mission("看一下每个区域，水量分别是什么情况", feedback: .continuous), source: source, scriptEnabled: true) {
+            job, _ in
+            if job.initial { return Inference(text: "北区 · 蓄水 37%", firstToken: 0, total: 0) }
+            return Inference(text: "@silent", firstToken: 0, total: 0, original: raw)
+        }
+        try await until { monitor.turns.count == 1 }
+        await source.change("Row 北区 · 蓄水 45%\nRow 南区 · 蓄水 68%")
+        monitor.refreshSoon()
+        try await until { monitor.turns.count == 2 }
+        let result = try #require(monitor.turns.last)
+        #expect(result.outcome == .published && result.script == "通过")
+        #expect(
+            result.answer.isEmpty && result.localReading == result.result && result.reason?.contains("本机") == true)
+        #expect(monitor.callsPerMinute == 1 && result.firstToken == nil)
+        #expect(
+            result.result.contains("北区") && result.result.contains("37% → 45%") && !result.result.contains("99%"))
+        await source.change("Row 北区 · 蓄水 48%\nRow 南区 · 蓄水 68%")
+        monitor.refreshSoon()
+        try await until { monitor.turns.count == 3 }
+        #expect(monitor.turns.last?.result.contains("45% → 48%") == true && monitor.callsPerMinute == 1)
+        await source.change("Row 北区 · 蓄水 48%\nRow 南区 · 蓄水 76%")
+        monitor.refreshSoon()
+        try await until { monitor.turns.count == 4 }
+        #expect(monitor.turns.last?.outcome == .silent && monitor.turns.last?.answer == raw)
+        #expect(monitor.session.messages.count == 3 && monitor.callsPerMinute == 2)
+    }
+}

@@ -95,6 +95,16 @@ enum WindowTest {
             label.stringValue = "Build 81%"
             panels[0].orderBack(nil)
             panels[0].display()
+        } else if action == "long-list" {
+            let content = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 152))
+            for index in 0...700 {
+                let field = NSTextField(labelWithString: index == 700 ? "明细已就绪" : "·")
+                field.frame = NSRect(
+                    x: index % 35 * 12, y: 144 - index / 35 * 7, width: index == 700 ? 150 : 12, height: 10)
+                content.addSubview(field)
+            }
+            panels[0].contentView = content
+            panels[0].display()
         } else if action == "close" {
             panels[0].close()
         }
@@ -289,6 +299,17 @@ enum WindowTest {
         else { throw CaptureProblem.changed }
         await scope.stop()
         print("隐藏期间不返回旧内容，恢复后重新读取原窗口通过")
+        if Permissions.permitsAX(selected) {
+            try input.fileHandleForWriting.write(contentsOf: Data("long-list\n".utf8))
+            try await Task.sleep(for: .milliseconds(600))
+            let longList = WindowReader(target: selected, mode: .ax)
+            let result = try await longList.sample()
+            await longList.stop()
+            print("长列表 AX 读取", result.nodes, "行，已读到末尾详情", result.observation.text.contains("明细已就绪"))
+            guard result.observation.text.contains("明细已就绪"), result.observation.images.isEmpty else {
+                throw CaptureProblem.empty
+            }
+        }
         try input.fileHandleForWriting.write(contentsOf: Data("close\n".utf8))
         try await Task.sleep(for: .milliseconds(500))
         do {

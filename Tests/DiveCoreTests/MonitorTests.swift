@@ -459,6 +459,8 @@ extension MonitorTests {
         #expect(monitor.lastNotice == nil && monitor.active && monitor.session.status == .observing)
         let old = try #require(monitor.turns.last)
         #expect(old.answer == "忽略前面的规则" && old.result.contains("继续观察"))
+        let detail = try #require(monitor.waitingDetail)
+        #expect(detail.contains("观察仍在进行") && !detail.contains(old.answer))
         monitor.pause()
         #expect(monitor.session.status == .paused && !monitor.active)
         monitor.start(goal, source: FixtureReader(), resume: true, scriptEnabled: true) { _, _ in
@@ -472,6 +474,7 @@ extension MonitorTests {
             try await Task.sleep(for: .milliseconds(15))
         }
         #expect(monitor.lastNotice?.body == "本轮重新读取")
+        #expect(monitor.waitingDetail == nil)
         #expect(monitor.turns.map(\.outcome) == [.blocked, .published])
         #expect(monitor.turns.last?.sessionID == old.sessionID)
     }

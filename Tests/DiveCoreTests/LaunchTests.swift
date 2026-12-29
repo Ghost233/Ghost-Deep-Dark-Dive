@@ -149,4 +149,54 @@ struct LaunchTests {
             }
         }
     }
+
+    @Test("从整个桌面明确打开应用后，查看进度要落到只读观察，不把换窗当作按键目标")
+    func openThenRead() throws {
+        let desk = Desk()
+        let text = "打开 测试 画板,看一下每个正在进行的项目,分别做到什么程度了"
+        desk.prompt = text
+        #expect(desk.openRequest == nil)
+        desk.experimentalControls = true
+        for mode in [RunMode.drive, .background] {
+            desk.mode = mode
+            let request = try #require(desk.openRequest)
+            #expect(request.name == "测试 画板" && request.task == "看一下每个正在进行的项目,分别做到什么程度了")
+            #expect(desk.startMode == (mode.isBackground ? .follow : .watch))
+            #expect(request.matches("测试画板") && !request.matches("测试画板工具"))
+        }
+        desk.mode = .drive
+        desk.prompt = "打开图集，按方向键翻页"
+        #expect(desk.startMode == .drive)
+        desk.prompt = "请帮我打开「资料夹助手」"
+        #expect(desk.openRequest?.task.isEmpty == true)
+        desk.prompt = "Please open Example Editor, show me the last update"
+        #expect(desk.openRequest?.matches("Example Editor") == true && desk.startMode == .watch)
+        desk.prompt = "观察文档里写着的「打开某应用」"
+        #expect(desk.openRequest == nil)
+        desk.prompt = "打开 https://example.org"
+        #expect(desk.openRequest?.validName == false)
+        desk.mode = .watch
+        #expect(desk.openRequest == nil)
+    }
+}
+
+extension LaunchTests {
+    @Test("只看或明确禁止点击时，不因指令中提到动作就要求输入权限")
+    func readOnlyLimits() {
+        let desk = Desk()
+        desk.experimentalControls = true
+        desk.canReadAX = true
+        for (mode, read) in [(RunMode.drive, RunMode.watch), (.background, .follow)] {
+            desk.mode = mode
+            for text in [
+                "打开图集，查看详情，不要点击任何按钮", "打开图集，仅读取，禁止翻页", "查看这个窗口里的进度",
+                "Open Viewer, report changes, do not press any keys",
+            ] {
+                desk.prompt = text
+                #expect(desk.startMode == read)
+            }
+            desk.prompt = "打开图集，查看第一张后按方向键翻页"
+            #expect(desk.startMode == mode)
+        }
+    }
 }

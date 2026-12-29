@@ -207,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = status.button else { return }
         let (symbol, label, tint): (String, String, NSColor?) = withObservationTracking {
             let monitor = desk.monitor
+            if desk.opening { return ("hourglass", desk.openingText, .systemOrange) }
             if let notice = monitor.lastNotice, notice.kind == .problem {
                 let layer = [DecisionLayer.script, .screen, .review].first {
                     notice.body.hasPrefix($0.rawValue + "拦截")
@@ -219,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if monitor.session.status == .paused { return ("pause.circle", "已暂停", .systemOrange) }
             if case .unreadable = monitor.session.status { return ("eye.slash", "读取暂停", .systemOrange) }
-            return ("chevron.down.2", "待命", nil)
+            return ("chevron.down.2", desk.status.0, nil)
         } onChange: { [weak self] in
             Task { @MainActor in self?.updateMenuStatus() }
         }
@@ -281,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func locked() {
         command.orderOut(nil)
         live.orderOut(nil)
+        if desk.opening { desk.stop() }
         desk.monitor.unavailable("已锁屏或休眠，恢复后请重新开始观察。", notify: false)
     }
 

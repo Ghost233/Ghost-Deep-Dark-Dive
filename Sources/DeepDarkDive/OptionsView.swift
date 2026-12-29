@@ -6,7 +6,7 @@ struct OptionsView: View {
     @Bindable var desk: Desk
     @State private var thinkingDraft: String?
     @State private var totalDraft: String?
-    private var desktop: Bool { desk.scope == .desktop && !desk.mode.isBackground }
+    private var desktop: Bool { desk.readsDesktop }
 
     var body: some View {
         Picker("设置", selection: $desk.page) {
@@ -213,7 +213,7 @@ struct OptionsView: View {
     private var explanation: String {
         switch desk.reading {
         case .automatic:
-            desktop ? "只看桌面上可见的画面。优先本地识字，读不到时再传图。" : "优先读取辅助功能文字，正文不足时用窗口截图和本地识字。"
+            desktop ? "只看桌面上可见的画面。优先本地识字，读不到时再传图。" : "优先读取辅助功能文字，内容不足或读取不全时尝试用本机识字补充。"
         case .ax: "仅读取目标应用提供的辅助功能信息，不截图。"
         case .visual: desktop ? "将每个显示器的可见画面交给本地模型，适合图表和布局。" : "将目标窗口的画面和辅助功能文字一起交给本地模型。"
         }

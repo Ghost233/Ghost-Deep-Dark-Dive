@@ -2,7 +2,7 @@
 
 一个在 Mac 菜单栏里运行的桌面观察助手。选一个窗口、一个应用或整个桌面，写下想关注的事。你可以去做别的事，有新情况时看一眼浮窗。
 
-**[下载 v0.1.1 预览版 DMG](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.1)**　·　[安装与首次启动](docs/installation.md)　·　[使用指南](docs/guide.md)　·　[从源码构建](docs/development.md)
+**[下载 v0.1.2 预览版 DMG](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.2)**　·　[安装与首次启动](docs/installation.md)　·　[使用指南](docs/guide.md)　·　[从源码构建](docs/development.md)
 
 > **试用前请确认**　预览包适用于 Apple 芯片和 macOS 14 或更高版本。应用不含模型，需要你在本机启动 OpenAI 兼容服务。安装包使用临时签名，未经 Apple 公证，macOS 可能阻止打开。请先阅读[校验与安全提示](docs/installation.md#下载安装包)。
 
@@ -34,7 +34,9 @@
 
 日常观察无需开启操作，也无需输入监控权限。只有在**设置 → 读取与权限 → 实验性操作**中开启开关，才会出现前台和后台操作。还需选中操作模式并手动开始。关闭开关会停止操作，退出应用后授权失效。
 
-实验功能只支持方向键和[限定的导航按钮](Sources/DiveCore/ActionDecision.swift)，最多连续 20 步。操作会改变目标状态，模型可能判断错误。请只在可复位的测试窗口中试用。按一次 Esc 暂停，连按两次 Esc 强制终止操作。应用不提供任意位置点击、文本输入、表单提交或命令执行。
+选择「整个桌面 → 前台操作」，可以输入「打开某应用，分别告诉我每项进度」。点「打开并开始只读观察」后，助手会切到已运行的应用，或启动本机安装的应用。后台模式只连接已运行的目标。指定应用后只看这个应用能读到的内容，不会自动点开每个详情页。[查看使用限制](docs/guide.md#实验性操作)
+
+窗口内的操作只支持方向键和[限定的导航按钮](Sources/DiveCore/ActionDecision.swift)，最多连续 20 步。操作会改变目标状态，模型可能判断错误。请只在可复位的测试窗口中试用。按一次 Esc 暂停，连按两次 Esc 强制终止操作。应用不提供任意位置点击、文本输入、表单提交或命令执行。
 
 [模型与防护设置](docs/guide.md#如何检查模型的判断)　·　[常见问题](docs/installation.md#常见问题)　·　[版本说明](CHANGELOG.md)　·　[反馈问题](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/issues)
 

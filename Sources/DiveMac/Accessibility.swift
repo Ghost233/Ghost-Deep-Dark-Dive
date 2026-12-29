@@ -7,6 +7,7 @@ struct AXReading {
     var lines: [String] = []
     var bodyCount = 0
     var partial = false
+    var clippedRows = false
     var secure = false
     var title = ""
     var buttons: [String: [AXUIElement]] = [:]
@@ -22,6 +23,28 @@ struct AXReading {
         let line = String(role.dropFirst(2)) + " " + text
         lines.append(line)
         return line.count
+    }
+
+    // Some outlines expose offscreen rows as one-point slivers with full text, even when AXHidden is false.
+    mutating func skipClippedRow(size: CGSize?) -> Bool {
+        guard let size, size.width > 1, size.height > 0, size.height <= 1 else { return false }
+        clippedRows = true
+        return true
+    }
+
+    func needsSupplement(mode: ReadMode, screen: @autoclosure () -> Bool) -> Bool {
+        mode == .automatic && hasBody && partial && !secure && text.count < 15_000 && screen()
+    }
+
+    func supplement(from ocr: String) -> String {
+        func key(_ line: String) -> String { line.lowercased().filter { !$0.isWhitespace } }
+        let known = key(text)
+        var added = Set<String>()
+        return ocr.components(separatedBy: .newlines).filter { line in
+            let value = key(line)
+            return value.count >= 2 && value.contains(where: \.isLetter) && !known.contains(value)
+                && added.insert(value).inserted
+        }.joined(separator: "\n")
     }
 
     var hasBody: Bool { bodyCount >= 8 }
@@ -108,12 +131,14 @@ final class AccessibilityReader {
         var result = AXReading()
         result.title = details[index].title
         guard let children = read(window, kAXChildrenAttribute) as? [AXUIElement] else { return result }
-        var stack: [(AXUIElement, String?)] = children.prefix(600).reversed().map { ($0, nil) }
-        var remaining = 600
+        // A long list can precede the main content. Keep the time and text budgets independent of nesting.
+        var remaining = 2048
+        if children.count > remaining { result.partial = true }
+        var stack: [(AXUIElement, String?)] = children.prefix(remaining).reversed().map { ($0, nil) }
         var length = 0
         let names = [
             kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
-            kAXChildrenAttribute, kAXEnabledAttribute, kAXSelectedAttribute, "AXHidden",
+            kAXChildrenAttribute, kAXEnabledAttribute, kAXSelectedAttribute, "AXHidden", kAXSizeAttribute,
         ]
         while let (element, row) = stack.popLast() {
             try Task.checkCancellation()
@@ -138,6 +163,12 @@ final class AccessibilityReader {
             if data[1] as? String == kAXSecureTextFieldSubrole {
                 result.secure = true
                 continue
+            }
+            if role == kAXRowRole, CFGetTypeID(data[8]) == AXValueGetTypeID() {
+                var size = CGSize.zero
+                if AXValueGetValue(data[8] as! AXValue, .cgSize, &size), result.skipClippedRow(size: size) {
+                    continue
+                }
             }
             if forControl && role == kAXButtonRole, data[5] as? Bool == true,
                 let name = (data[2] as? String) ?? (data[3] as? String),

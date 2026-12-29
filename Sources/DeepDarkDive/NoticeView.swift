@@ -147,7 +147,14 @@ struct LiveView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 7) {
-                    if let current {
+                    if desk.opening {
+                        Text(desk.openingText)
+                        if !desk.candidates.isEmpty {
+                            Button("选择应用", action: desk.reveal)
+                        }
+                    } else if let detail = desk.monitor.waitingDetail {
+                        Text(detail).foregroundStyle(.secondary)
+                    } else if let current {
                         if current.kind == .problem {
                             WarningText(bodyText: current.body)
                         } else {
@@ -208,7 +215,7 @@ struct LiveView: View {
                     Button(desk.monitor.session.status == .paused ? "查看并处理" : "打开任务", action: desk.openTask)
                         .buttonStyle(.link)
                 }
-                if desk.monitor.session.status != .stopped {
+                if desk.opening || desk.monitor.session.status != .stopped {
                     IconButton("stop.fill", "停止", action: desk.stop).foregroundStyle(.red)
                 }
             }.font(.caption).foregroundStyle(.secondary)

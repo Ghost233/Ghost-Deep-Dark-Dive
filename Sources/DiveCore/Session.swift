@@ -317,6 +317,8 @@ package struct Session {
     private var currentRequest: UUID?
     package private(set) var mission: Mission?
     private var latest: WindowSnapshot?
+    private var publishedBeforeWait: WindowSnapshot?
+    package private(set) var followingRows = false
     private var changes = ""
     private var pendingSignals = [(revision: Int, line: String, at: TimeInterval)]()
     private var urgentUpdate = false
@@ -443,9 +445,20 @@ package struct Session {
     }
 
     /// Keep only committed conversation when the user redirects the same observation.
-    package mutating func revise(_ mission: Mission, at now: TimeInterval) {
+    package mutating func revise(_ mission: Mission, at now: TimeInterval, visibilityChanged: Bool = false) {
         let previous = self.mission?.instruction
+        var published: WindowSnapshot?
+        if visibilityChanged, self.mission == mission, mission.feedback == .continuous {
+            if let latest, latest.localStatus == nil, latest.images.isEmpty, analyzed == revision,
+                let last = messages.last, last.capturedAt >= lastChange
+            {
+                published = latest
+            } else {
+                published = publishedBeforeWait
+            }
+        }
         reset(.waiting, keepHistory: true)
+        publishedBeforeWait = published
         if let previous, mission.feedback != .events, mission.instruction.hasPrefix(previous + "\n") {
             followUp = String(mission.instruction.dropFirst(previous.count + 1))
         }
@@ -524,8 +537,20 @@ package struct Session {
         }
     }
 
-    package mutating func observe(_ observation: WindowSnapshot) {
-        guard let mission, observation.capturedAt >= (latest?.capturedAt ?? 0) else { return }
+    package mutating func observe(_ sample: WindowSnapshot) {
+        guard let mission, sample.capturedAt >= (latest?.capturedAt ?? 0) else { return }
+        // Compare the same evidence that the model receives. A redraw in the adjacent document
+        // must not invalidate a pending answer about unchanged records in this window.
+        followingRows =
+            followUp == nil && mission.itemized && sample.includesAX && sample.images.isEmpty
+            && sample.localStatus == nil && sample.windowIDs.count <= 1
+            && sample.listRows.count >= (followingRows ? 1 : 2)
+        let observation =
+            followingRows
+            ? WindowSnapshot(
+                sample.listRows.joined(separator: "\n"), at: sample.capturedAt,
+                coverage: "仅核对当前可读的列表行", windowIDs: sample.windowIDs, listRows: sample.listRows)
+            : sample
         if observation.localStatus != nil || observation.hasTextEvidence || observation.images.count != 1
             || observation.source != latest?.source
         {
@@ -585,6 +610,7 @@ package struct Session {
             }
             if settled || !sameScope || previous.text != observation.text || previous.images != observation.images
             {
+                publishedBeforeWait = nil
                 if absorbedTitleCopy(from: previous, to: observation, for: mission) {
                     latest = observation
                     confirmedText = observation.text
@@ -627,6 +653,17 @@ package struct Session {
         } else {
             revision += 1
             lastChange = observation.capturedAt
+            if observation.localStatus == nil, let before = publishedBeforeWait {
+                // Compare only after the original window is readable again. Never reuse its old timestamp.
+                if observation.sameScope(as: before), observation.text == before.text {
+                    publishedBeforeWait = observation
+                    confirmedText = observation.text
+                    analyzed = revision
+                    status = .observing
+                } else {
+                    publishedBeforeWait = nil
+                }
+            }
         }
         latest = observation
     }

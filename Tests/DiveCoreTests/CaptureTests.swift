@@ -6,6 +6,89 @@ import Testing
 
 @Suite("窗口隔离与采集")
 struct CaptureTests {
+    @Test("保留正常尺寸和未知尺寸的列表行，排除被裁到细线的行并说明范围")
+    func thinRows() {
+        var info = AXReading()
+        #expect(!info.clippedRows)
+        for size in [nil, .zero, CGSize(width: 360, height: 28)] {
+            let skip = info.skipClippedRow(size: size)
+            #expect(!skip && !info.clippedRows)
+        }
+        let clipped = info.skipClippedRow(size: CGSize(width: 360, height: 1))
+        #expect(clipped)
+        #expect(info.clippedRows)
+    }
+
+    @Test("AX 有正文但读取不全时只在自动模式补识别，不重复发送已有文字或孤立数字")
+    func incompleteReading() {
+        var reading = AXReading(lines: ["StaticText 北区 水位 8 米"], bodyCount: 12, partial: true)
+        #expect(reading.needsSupplement(mode: .automatic, screen: true))
+        #expect(!reading.needsSupplement(mode: .ax, screen: true))
+        #expect(!reading.needsSupplement(mode: .automatic, screen: false))
+        let ocr = "北区水位 8 米\n北区\n05:20\n17\n南区水位 12 米\n南区水位 12 米"
+        #expect(reading.supplement(from: ocr) == "南区水位 12 米")
+        reading.secure = true
+        #expect(!reading.needsSupplement(mode: .automatic, screen: true))
+        reading.secure = false
+        reading.partial = false
+        #expect(!reading.needsSupplement(mode: .automatic, screen: true))
+        reading.partial = true
+        reading.lines = [String(repeating: "长", count: 16_001)]
+        #expect(!reading.needsSupplement(mode: .automatic, screen: true))
+    }
+
+    @Test("画面一直变化也能补读，局部变化立即丢掉旧读数，静止后不重复识字")
+    func supplementalMotion() throws {
+        let north = ScreenLine(text: "北区水位 8 米", bounds: CGRect(x: 0.1, y: 0.8, width: 0.5, height: 0.1))
+        let south = ScreenLine(text: "南区水位 12 米", bounds: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.1))
+        let updated = ScreenLine(text: "南区水位 18 米", bounds: south.bounds)
+        var calls = 0
+        var reader = SupplementalOCR()
+        func read(_ at: TimeInterval, _ changes: [CGRect]?) -> String {
+            reader.text(at: at, changes: changes) {
+                calls += 1
+                return [north, at < 1 ? south : updated]
+            }
+        }
+        #expect(read(0, nil).contains("12 米"))
+        for tick in 1...8 {
+            #expect(read(Double(tick) / 4, [south.bounds]).contains("北区"))
+        }
+        #expect(!read(2.2, [south.bounds]).contains("12 米"))
+        #expect(calls == 1)
+        #expect(read(3, [south.bounds]).contains("18 米"))
+        #expect(read(4, []).contains("18 米"))
+        #expect(read(10, []).contains("18 米"))
+        #expect(calls == 2)
+        #expect(read(10.1, nil).contains("18 米"))
+        #expect(read(11, nil).isEmpty)
+    }
+
+    @Test("一处反复闪动不会反复重读全窗，别处新增的文字仍能读到")
+    func blinkingOverlay() {
+        let title = ScreenLine(text: "入口", bounds: CGRect(x: 0.1, y: 0.8, width: 0.5, height: 0.1))
+        let blink = ScreenLine(text: "闪动", bounds: CGRect(x: 0.8, y: 0.4, width: 0.1, height: 0.1))
+        let update = ScreenLine(text: "水位 45 米", bounds: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1))
+        var reader = SupplementalOCR()
+        var calls = 0
+        func sample(_ time: TimeInterval, _ changes: [CGRect]?, _ motion: [CGRect]) -> String {
+            reader.text(at: time, changes: changes, motion: motion) {
+                calls += 1
+                return time == 0 ? [title, blink] : [blink, update]
+            }
+        }
+        _ = sample(0, nil, [])
+        for second in 1...8 {
+            #expect(sample(Double(second), [blink.bounds], [blink.bounds]) == title.text)
+        }
+        #expect(calls == 1)
+        let result = sample(9, [blink.bounds, update.bounds], [blink.bounds])
+        #expect(result.contains(title.text) && result.contains(update.text) && !result.contains(blink.text))
+        #expect(calls == 2)
+        #expect(sample(12, [], []).contains(blink.text))
+        #expect(calls == 3)
+    }
+
     @Test("同应用多窗口仅按唯一匹配读取；同名、同尺寸且位置相同则放弃 AX")
     func matchAXWindow() {
         let rect = CGRect(x: -200, y: 250, width: 1024, height: 768)
@@ -48,6 +131,9 @@ struct CaptureTests {
         }
         let updated = try filter.changed(word)
         #expect(updated)
+        let changes = try #require(filter.changedAreas)
+        #expect(changes.contains { $0.contains(CGPoint(x: 119.0 / 320, y: 38.0 / 200)) })
+        #expect(!changes.contains { $0.contains(CGPoint(x: 119.0 / 320, y: 162.0 / 200)) })
     }
 
     @Test("OCR 冷启动只短暂等待一次，后续画面可直接读图，就绪后改用文字")

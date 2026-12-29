@@ -284,7 +284,7 @@ package actor ScopeReader: SampleSource {
         var failure: Error?
         for window in selected {
             try check()
-            let reader = readers[window.id] ?? WindowReader(target: window, mode: reading)
+            let reader = readers[window.id] ?? WindowReader(target: window, mode: reading, forControl: mode.acts)
             readers[window.id] = reader
             do {
                 samples.append(try await reader.sample())
@@ -310,17 +310,24 @@ package actor ScopeReader: SampleSource {
         guard let first = samples.first else { throw failure ?? CaptureProblem.empty }
         if case .window = scope { return first }
         let perWindow = 15_000 / samples.count
-        let texts = samples.map { "【\($0.window)】\n" + String($0.observation.text.suffix(perWindow)) }
+        let texts = samples.map { "【\($0.window.prefix(120))】\n" + $0.observation.excerpt(limit: perWindow) }
         let images = samples.flatMap(\.observation.images)
         let sources = Set(samples.map(\.observation.source)).sorted().joined(separator: "、")
         var notes = ["已读取 \(samples.count)/\(targets.count) 个窗口"]
         notes += Set(samples.map(\.observation.coverage).filter { !$0.isEmpty }).sorted()
+        if samples.contains(where: { $0.observation.text.count > perWindow })
+            && !notes.contains(where: { $0.contains("长内容已节选") })
+        {
+            notes.append("长内容已节选")
+        }
         if samples.count < targets.count { notes.append("仅汇报已读部分") }
         let snapshot = WindowSnapshot(
             texts.joined(separator: "\n"), at: start, source: sources, jpeg: images.first,
             coverage: notes.joined(separator: " · "), extraImages: Array(images.dropFirst()),
             hasTextEvidence: samples.contains { $0.observation.hasTextEvidence },
-            recurringMotion: samples.count == 1 && first.observation.recurringMotion, windowIDs: windowIDs.sorted()
+            recurringMotion: samples.count == 1 && first.observation.recurringMotion,
+            windowIDs: windowIDs.sorted(),
+            listRows: samples.count == 1 ? first.observation.listRows : []
         )
         return Sample(
             observation: snapshot, window: label,

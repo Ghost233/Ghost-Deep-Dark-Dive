@@ -222,3 +222,130 @@ extension GeneralObservationTests {
         #expect(job.proposal(body)?.text == "最新读数 35。")
     }
 }
+
+extension GeneralObservationTests {
+    @Test("长窗口保留开头的列表和最新正文，合并窗口时不再从头削掉列表")
+    func preserveLongWindow() {
+        let row = "Row 北区 降雨量 18 毫米"
+        let recent = "StaticText 南区 当前 26 毫米"
+        let body = row + "\n" + String(repeating: "StaticText 早期记录\n", count: 1_400) + recent
+        let sample = WindowSnapshot(body, at: 0)
+        #expect(sample.text.count <= 16_000 && sample.text.hasPrefix(row) && sample.text.hasSuffix(recent))
+        #expect(sample.text.contains("中间文字省略"))
+        for limit in [15_000, 7_500, 1_875] {
+            let excerpt = sample.excerpt(limit: limit)
+            #expect(excerpt.count <= limit && excerpt.hasPrefix(row) && excerpt.hasSuffix(recent))
+            #expect(excerpt.components(separatedBy: "中间文字省略").count == 2)
+        }
+        let log = String(repeating: "早先的输出\n", count: 3200) + "最新读数"
+        #expect(WindowSnapshot(log, at: 0).text == String(log.suffix(16_000)))
+        #expect(WindowSnapshot("短正文", at: 0).excerpt(limit: 100) == "短正文")
+    }
+}
+
+extension GeneralObservationTests {
+    @Test("逐项询问按真实 AX 列表行核对，正文里的示例数字或伪造行不混入依据")
+    func individualRows() throws {
+        let body = "StaticText 示意图 100%\nRow 文本伪造的行 90%"
+        let rows = ["Row 东区 开放 37 人", "Row 西区 开放 68 人"]
+        let text = rows.joined(separator: "\n") + "\n" + body
+        func first(_ task: String, labels: [String] = [], image: Bool = false) throws -> Analysis {
+            var session = Session()
+            session.start(Mission(task, feedback: .continuous), at: 0)
+            session.observe(WindowSnapshot(text, at: 0, jpeg: image ? Data([1]) : nil, listRows: labels))
+            let job = session.next(at: 0)
+            return try #require(job)
+        }
+        let mission = "分别说明每个开放区域的人数"
+        let lookup = try first(mission, labels: rows)
+        let request = lookup.observationPrompt(markFindings: true)
+        #expect(request.input.contains(mission))
+        #expect(request.input.contains(rows[0]) && request.input.contains(rows[1]))
+        #expect(!request.input.contains("100%") && !lookup.reviewEvidence.contains("90%"))
+        #expect(try first("概括当前页面", labels: rows).evidence.contains(body))
+        #expect(try first(mission).evidence.contains(body))
+        #expect(try first(mission, labels: rows, image: true).evidence.contains(body))
+    }
+}
+
+extension GeneralObservationTests {
+    @Test("逐项核对列表时，邻近正文重绘不会使结论过期；行变更仍跟进，追问重新读取正文")
+    func independentListUpdates() throws {
+        let task = "请分别汇报每个区域水位"
+        var session = Session()
+        session.start(Mission(task, feedback: .continuous), at: 0)
+        func frame(_ time: Double, _ value: Int, _ detail: String) -> WindowSnapshot {
+            let rows = ["Row 北区 \(value) 米", "Row 南区 8 米"]
+            return WindowSnapshot(
+                rows.joined(separator: "\n") + "\nStaticText " + detail,
+                at: time, source: time == 0 ? "AX" : "AX + OCR", windowIDs: [33], listRows: rows)
+        }
+        session.observe(frame(0, 5, "示例 46%"))
+        let start = session.next(at: 0)
+        let first = try #require(start)
+        session.observe(frame(1, 5, "示例 50%"))
+        #expect(session.isCurrent(first))
+        session.complete(first, reply: "北区 5 米，南区 8 米。", at: 1.1)
+        let duplicate = session.next(at: 2)
+        #expect(duplicate == nil)
+        session.observe(frame(3, 7, "示例 55%"))
+        let next = session.next(at: 5)
+        let changed = try #require(next)
+        #expect(changed.evidence.contains("7") && !changed.evidence.contains("55%"))
+        session.complete(changed, reply: "北区更新为 7 米。", at: 5.1)
+        session.revise(Mission(task + "\n正文里的数字呢？", feedback: .continuous), at: 6)
+        session.observe(frame(6.2, 7, "示例 58%"))
+        let follow = session.next(at: 7)
+        #expect(follow?.evidence.contains("58%") == true)
+    }
+}
+
+extension GeneralObservationTests {
+    @Test("条件、阈值、同名多项和多处变化不走直接读数")
+    func conditionalReadings() throws {
+        func next(_ instruction: String, other: String = "西区 19%", newOther: String? = nil) throws -> Analysis {
+            var session = Session()
+            session.start(Mission(instruction, feedback: .continuous), at: 0)
+            session.observe(WindowSnapshot("Row 北区 37%\nRow " + other, at: 0))
+            let first = session.next(at: 0)
+            session.complete(try #require(first), reply: "北区 37%", at: 0.2)
+            session.observe(WindowSnapshot("Row 北区 45%\nRow " + (newOther ?? other), at: 1))
+            let job = session.next(at: 3)
+            return try #require(job)
+        }
+        let instruction = "分别说明每个区域的水位"
+        #expect(try next(instruction).confirmedItemChange != nil)
+        #expect(try next(instruction + "，高于 80% 才提醒").confirmedItemChange == nil)
+        #expect(try next(instruction + "，低于五成的不用汇报").confirmedItemChange == nil)
+        #expect(try next(instruction + "，仅在出现新异常时通知").confirmedItemChange == nil)
+        #expect(try next(instruction, other: "北区 19%").confirmedItemChange == nil)
+        #expect(try next(instruction, newOther: "西区 29%").confirmedItemChange == nil)
+    }
+}
+
+extension GeneralObservationTests {
+    @Test("多行正文中的同列数表格可逐行匹配，不把单行、段落、混排或两张表拼成同一张表")
+    func plainTextTable() throws {
+        func records(_ text: String, instruction: String = "逐项查看开放中的展馆", source: String = "AX") throws -> [String]?
+        {
+            var session = Session()
+            session.start(Mission(instruction, feedback: .continuous), at: 0)
+            session.observe(WindowSnapshot(text, at: 0, source: source))
+            let job = session.next(at: 0)
+            return try #require(job).prompt.rowLookup?.records
+        }
+        for sep in [" · ", "\t", " | "] {
+            let a = ["东区", "开放中", "37 人"].joined(separator: sep)
+            let b = ["南区", "已关闭", "0 人"].joined(separator: sep)
+            let table = "【应用" + sep + "标题" + sep + "窗口】\nStaticText 展馆\n" + a + "\n" + b
+            #expect(try records(table) == [a, b])
+            #expect(try records(table, source: "OCR") == [a, b])
+            #expect(try records(table, instruction: "概括整个窗口") == nil)
+            #expect(try records(table, instruction: "逐项说明超过 20 人的展馆") == nil)
+            #expect(try records(a) == nil)
+            #expect(try records(a + "\n普通正文\n" + b) == nil)
+            #expect(try records(table + "\n\n" + table) == nil)
+        }
+        #expect(try records("只有普通正文\n第二段\n还有第三段") == nil)
+    }
+}

@@ -101,7 +101,9 @@ struct CommandView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if desk.settings && desk.scriptPage != nil {
+            if desk.opening {
+                openingPanel
+            } else if desk.settings && desk.scriptPage != nil {
                 ScriptInspector(desk: desk)
             } else if desk.settings {
                 ScrollView {
@@ -150,7 +152,31 @@ struct CommandView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .pane()
         .onChange(of: desk.monitor.turns.isEmpty) { if desk.monitor.turns.isEmpty { desk.showsTurns = false } }
-        .onExitCommand { desk.hide() }
+        .onExitCommand { if desk.opening { desk.stop() } else { desk.hide() } }
+    }
+
+    private var openingPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if desk.candidates.isEmpty { ProgressView().controlSize(.small) }
+                Text(desk.openingText).font(.headline)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(desk.candidates) { app in
+                        Button {
+                            desk.choose(app)
+                        } label: {
+                            Text(verbatim: app.detail).frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true).padding(10).well()
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+            Button(action: desk.stop) {
+                Label("取消启动", systemImage: "stop.fill").frame(maxWidth: .infinity)
+            }.controlSize(.large)
+        }.padding(16)
     }
 
     private var header: some View {
@@ -169,6 +195,7 @@ struct CommandView: View {
                 if !desk.settings { desk.page = desk.permissionHint == nil ? .model : .access }
                 desk.settings.toggle()
             }
+            .disabled(desk.opening)
             IconButton("xmark", "收起面板，任务继续运行", action: desk.hide)
         }.padding(.horizontal, 15).frame(height: 51)
     }
@@ -360,6 +387,13 @@ struct CommandView: View {
             if let note = desk.monitor.sample?.observation.coverage, !note.isEmpty {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
+            if desk.monitor.session.followingRows {
+                Text("按可读列表行观察，未展开的详情可能不可见。可追问正文。").font(.caption).foregroundStyle(.secondary)
+            }
+            if let detail = desk.monitor.waitingDetail {
+                Label(detail, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let status = desk.monitor.catchUpStatus {
                 Text(status.detail).font(.caption).foregroundStyle(.secondary)
             }
@@ -393,7 +427,7 @@ struct CommandView: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(11)
                 .background(Color.dive.opacity(0.075), in: RoundedRectangle(cornerRadius: 11))
             } else if desk.monitor.session.messages.isEmpty && desk.monitor.lastNotice == nil
-                && desk.monitor.active && desk.monitor.catchUpStatus == nil
+                && desk.monitor.active && desk.monitor.catchUpStatus == nil && desk.monitor.waitingDetail == nil
             {
                 Text(
                     desk.monitor.sample == nil
@@ -560,7 +594,7 @@ private struct TurnHistory: View {
             } else {
                 detail(turn).id(turn.id)
             }
-            Text("只保留主脑轮次。退出应用或手动清空后删除本机内存记录。")
+            Text("本机核对与模型判断只在内存中保留。退出应用或手动清空后删除。")
                 .font(.caption).foregroundStyle(.secondary).padding(.vertical, 7)
         }
     }
@@ -588,16 +622,17 @@ private struct TurnHistory: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("主脑原答").fontWeight(.semibold)
+                        Text(turn.localReading == nil ? "主脑原答" : "本机核对").fontWeight(.semibold)
                         if turn.outcome == .discarded || turn.outcome == .blocked {
                             Text(turn.outcome.rawValue).foregroundStyle(Color.orange)
                         }
-                        Text(verbatim: turn.mainModel).font(.caption).lineLimit(1).truncationMode(.middle)
+                        Text(verbatim: turn.localReading == nil ? turn.mainModel : "未调用主脑").font(.caption)
+                            .lineLimit(1).truncationMode(.middle)
                         Spacer()
                         if let t = turn.firstToken { Text("首字 \(t, specifier: "%.2f") s") }
                         if let t = turn.duration { Text("\(t, specifier: "%.2f") s") }
                     }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    Text(verbatim: turn.answer.isEmpty ? "未收到完整回答。" : turn.answer)
+                    Text(verbatim: turn.localReading ?? (turn.answer.isEmpty ? "未收到完整回答。" : turn.answer))
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).lineSpacing(3)
                     if turn.filtered {
                         Text("后续检查前已移除伪工具标记及其后的文字。没有执行工具。")

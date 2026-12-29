@@ -44,6 +44,7 @@ package struct TurnRecord: Identifiable, Sendable {
     package let target: String
     package let time = Date()
     package internal(set) var answer = ""
+    package internal(set) var localReading: String?
     package internal(set) var script = "未执行"
     package internal(set) var scriptChecks = [String]()
     package internal(set) var earlierCheck: String?
@@ -177,6 +178,15 @@ package final class Monitor {
 
     package private(set) var checkingLayer: DecisionLayer?
     package var reviewing: Bool { checkingLayer != nil }
+    /// A withheld reply is a session status, never a notification containing unverified content.
+    package var waitingDetail: String? {
+        guard active, control == nil, session.status == .observing || session.status == .unchanged,
+            let turn = turns.last, turn.sessionID == sessionID, turn.outcome == .blocked
+        else { return nil }
+        let reason = turn.errors.isEmpty ? "本轮结果未通过检查" : "本轮检查未完成"
+        return "观察仍在进行。\(reason)，等待新的可读内容。可在逐轮回看里查看原因。"
+    }
+
     package var catchUpStatus: (label: String, detail: String)? {
         guard active, control == nil, session.mission?.feedback == .continuous,
             session.status == .waiting || session.status == .analyzing
@@ -350,7 +360,7 @@ package final class Monitor {
     }
 
     /// Same observer and permissions. Cancel the old turn before obtaining fresh evidence.
-    package func revise(_ mission: Mission) {
+    package func revise(_ mission: Mission, visibilityChanged: Bool = false) {
         guard active, control == nil else { return }
         finishTurn(.discarded)
         run = UUID()
@@ -365,7 +375,7 @@ package final class Monitor {
         clearTiming()
         readAfter = now
         slowReads = 0
-        session.revise(mission, at: now)
+        session.revise(mission, at: now, visibilityChanged: visibilityChanged)
         dismiss()
     }
 
@@ -442,7 +452,7 @@ package final class Monitor {
         if readTask != nil, now - readStarted > 2 {
             if sample?.observation.localStatus != nil, let mission = session.mission {
                 // A previously hidden target can now be going through its first OCR load.
-                session.revise(mission, at: now)
+                session.revise(mission, at: now, visibilityChanged: true)
                 sample = nil
                 lastNotice = nil
             }
@@ -477,7 +487,7 @@ package final class Monitor {
                         old.observation.localStatus != sample.observation.localStatus,
                         let mission = self.session.mission
                     {
-                        self.revise(mission)
+                        self.revise(mission, visibilityChanged: true)
                     }
                     if let old = self.sample, sample.readTime < 0.3,
                         sample.visualChanged || old.observation.text != sample.observation.text
@@ -541,12 +551,14 @@ package final class Monitor {
             post(.event, reminder, capturedAt: job.observation.capturedAt, id: job.id)
             return
         }
+        let localReading = control == nil ? job.confirmedItemChange : nil
         calls.removeAll { now - $0 >= 60 }
-        calls.append(now)
+        if localReading == nil { calls.append(now) }
         sequence += 1
         pendingTurn = TurnRecord(
             id: job.id, number: sequence, sessionID: sessionID,
             target: boundTarget.isEmpty ? targetName : boundTarget)
+        pendingTurn?.localReading = localReading
         if !scriptEnabled { pendingTurn?.script = "已关闭" }
         pendingTurn?.textRecovery = job.textRecovery
         pendingTurn?.pastSignal = job.pastSignal
@@ -566,19 +578,28 @@ package final class Monitor {
             }
             do {
                 try Task.checkCancellation()
-                let response = try await infer(job) { [weak self] text in
-                    await self?.update(job, window: window, generation: run, text: text)
+                let reply: String
+                let reasoningTokens: Int?
+                if let localReading {
+                    reply = localReading
+                    reasoningTokens = nil
+                } else {
+                    let response = try await infer(job) { [weak self] text in
+                        await self?.update(job, window: window, generation: run, text: text)
+                    }
+                    try Task.checkCancellation()
+                    if self.control == nil { self.record(response, for: job) }
+                    reply = response.text
+                    reasoningTokens = response.reasoningTokens
                 }
-                try Task.checkCancellation()
                 if self.control == nil {
-                    self.record(response, for: job)
                     try await self.finishPendingRead()
                     guard self.slowReads == 0 else {
                         self.discard(job)
                         return
                     }
                 }
-                if job.pastSignal, response.text != "@silent", !job.copiedPastSignal(response.text) {
+                if job.pastSignal, reply != "@silent", !job.copiedPastSignal(reply) {
                     guard self.session.isCurrent(job) else {
                         self.discard(job)
                         return
@@ -588,11 +609,14 @@ package final class Monitor {
                     self.finishTurn(.blocked, result: "主脑未准确引用此前的提示。本条未显示，继续观察。")
                     return
                 }
-                guard let checked = try await self.checkReply(response.text, for: job), self.slowReads == 0 else {
+                guard let checked = try await self.checkReply(reply, for: job), self.slowReads == 0 else {
                     self.discard(job)
                     return
                 }
                 try Task.checkCancellation()
+                if localReading != nil {
+                    self.pendingTurn?.reason = "本机核对了同一项的新旧读数。只有一个数值改变，未调用主脑。"
+                }
                 let previous = self.session.messages.last?.id
                 if job.retrospective && !self.session.requiresHistoricalLabel(job) {
                     self.pendingTurn?.retrospective = false
@@ -601,24 +625,24 @@ package final class Monitor {
                 let following = self.session.hasNewerObservation && job.mission.feedback == .continuous
                 self.session.complete(
                     job, reply: checked.text, at: self.now, review: checked.verdict,
-                    reasoningTokens: response.reasoningTokens)
+                    reasoningTokens: reasoningTokens)
                 guard run == self.run else { return }
                 let wasStreaming = self.draft != nil
                 self.draft = nil
                 let message = self.session.messages.last.flatMap { $0.id == previous ? nil : $0 }
                 // A repeated description can suppress a card, never the record of a delivered input.
                 if self.control?.waitingForEffect == true {
-                    self.finishTurn(.sent, result: response.text)
+                    self.finishTurn(.sent, result: reply)
                 } else if let message {
                     self.finishTurn(.published, result: message.text)
                 } else {
-                    if response.text.trimmingCharacters(in: .whitespacesAndNewlines) == "@silent" {
+                    if reply.trimmingCharacters(in: .whitespacesAndNewlines) == "@silent" {
                         self.pendingTurn?.reason = "主脑选择静默，没有待检查的提议"
-                    } else if job.mission.feedback == .events && response.text.hasPrefix("@event ") {
-                        self.pendingTurn?.reason = job.withheldEventReason(response.text)
-                    } else if job.repeatsFeedback(response.text) {
+                    } else if job.mission.feedback == .events && reply.hasPrefix("@event ") {
+                        self.pendingTurn?.reason = job.withheldEventReason(reply)
+                    } else if job.repeatsFeedback(reply) {
                         self.pendingTurn?.reason = "已报告过相同内容，未发现新的对应变化，本轮不重复显示"
-                    } else if response.text == job.recent.last {
+                    } else if reply == job.recent.last {
                         self.pendingTurn?.reason = "与上次反馈相同，本轮不重复显示"
                     }
                     self.finishTurn(self.session.status == .waiting ? .discarded : .silent, expired: job)

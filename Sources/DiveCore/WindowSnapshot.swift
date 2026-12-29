@@ -24,6 +24,13 @@ package struct Mission: Equatable, Sendable {
         !requiresPresentSignal && !requiresExactFormat && !tracksVisualDetails
             && !instruction.contains(/(?:仅|只)(?:关注|看|要|报告|报|显示|告诉我|给我|汇报)(?:当前|现在|目前|最新)/)
     }
+    var itemized: Bool {
+        feedback == .continuous && !requiresExactFormat && !tracksVisualDetails
+            && instruction.contains(/分别|逐项|逐条|逐个|每(?:个|项|条|行)|(?i:\b(?:each|individually|one by one)\b)/)
+    }
+    var hasNumericConstraint: Bool {
+        instruction.contains(/[\p{Nd}%％<>≤≥]|高于|低于|大于|小于|超过|达到/)
+    }
     var requiresExactFormat: Bool {
         instruction.contains(/格式|仅输出|只(?:返回|给|答|输出|回复)|原样|逐字|(?i:\b(?:format|verbatim|only|json)\b)/)
     }
@@ -112,20 +119,45 @@ package struct WindowSnapshot: Sendable {
     package let hasTextEvidence: Bool
     package let recurringMotion: Bool
     package let windowIDs: [UInt32]
+    package let listRows: [String]
+    private static func structured(_ source: String) -> Bool {
+        source == "AX" || source == "AX + 画面" || source == "AX + OCR"
+    }
+
+    // Mixed material can contain literal role names supplied by OCR. Keep those labels verbatim.
     var hasAXLabels: Bool { source == "AX" || source == "AX + 画面" }
+    var includesAX: Bool { Self.structured(source) }
+
+    // Keep the list at the start of a split view when the adjacent document is long.
+    // Plain logs keep their most recent tail. Avoid joining fragments into a fabricated row.
+    private static func excerpt(_ text: String, source: String, limit: Int) -> String {
+        guard text.count > limit else { return text }
+        let marker = "\n【中间文字省略】\n"
+        let head = text.prefix(limit / 3)
+        guard structured(source), head.hasPrefix("Row ") || head.contains("\nRow "),
+            let end = head.lastIndex(of: "\n"), limit > marker.count * 2
+        else { return String(text.suffix(limit)) }
+        let tail = text.suffix(limit - head.count - marker.count)
+        let start = tail.firstIndex(of: "\n").map { tail.index(after: $0) } ?? tail.startIndex
+        return String(head[..<end]) + marker + tail[start...]
+    }
+
+    package func excerpt(limit: Int) -> String { Self.excerpt(text, source: source, limit: limit) }
 
     package init(
         _ text: String, at time: TimeInterval, source: String = "AX",
         jpeg: Data? = nil, coverage: String = "", extraImages: [Data] = [], localStatus: String? = nil,
-        hasTextEvidence: Bool? = nil, recurringMotion: Bool = false, windowIDs: [UInt32] = []
+        hasTextEvidence: Bool? = nil, recurringMotion: Bool = false, windowIDs: [UInt32] = [],
+        listRows: [String] = []
     ) {
-        self.text = String(text.suffix(16000))
+        self.text = Self.excerpt(text, source: source, limit: 16_000)
         self.source = source
         self.images = [jpeg].compactMap { $0 } + extraImages
         // Scope labels can accompany a screenshot even when no source supplied actual text.
         self.hasTextEvidence = hasTextEvidence ?? (images.isEmpty && !text.isEmpty)
         self.recurringMotion = recurringMotion
         self.windowIDs = windowIDs
+        self.listRows = listRows
         self.localStatus = localStatus
         self.coverage = coverage
         capturedAt = time
@@ -143,7 +175,7 @@ package struct WindowSnapshot: Sendable {
     }
 
     func updatesOnlyPresentation(from previous: WindowSnapshot, filter: AXComparison) -> Bool {
-        guard hasAXLabels, sameScope(as: previous), images == previous.images, text != previous.text
+        guard includesAX, sameScope(as: previous), images == previous.images, text != previous.text
         else { return false }
         return sameAXContent(as: previous, filter: filter)
     }

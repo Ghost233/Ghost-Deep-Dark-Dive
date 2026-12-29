@@ -234,6 +234,11 @@ extension ProgressTests {
         let before = WindowSnapshot("StaticText 上次更新 23 分钟前", at: 1)
         let after = WindowSnapshot("StaticText 上次更新 24 分钟前", at: 60)
         #expect(after.updatesOnlyClocks(from: before, instruction: "关注数值变化"))
+        let mixed = WindowSnapshot(before.text + "\nOCR 北区 8 米", at: 1, source: "AX + OCR")
+        let next = WindowSnapshot(after.text + "\nOCR 北区 8 米", at: 60, source: "AX + OCR")
+        let real = WindowSnapshot(after.text + "\nOCR 北区 9 米", at: 60, source: "AX + OCR")
+        #expect(next.updatesOnlyClocks(from: mixed, instruction: "关注数值变化"))
+        #expect(!real.updatesOnlyClocks(from: mixed, instruction: "关注数值变化"))
     }
 }
 
