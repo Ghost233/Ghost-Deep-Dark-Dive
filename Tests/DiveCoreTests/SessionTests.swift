@@ -1,9 +1,239 @@
+import Foundation
 import Testing
 
 @testable import DiveCore
 
 @Suite("持续观察")
 struct SessionTests {
+    @Test("连续回顾可对照首份概览和近期反馈，过期的原答不进入记忆")
+    func sampledHistory() throws {
+        var s = Session()
+        s.start(Mission("持续观察", feedback: .continuous, manualContinuous: true), at: 0)
+        func frame(_ i: UInt8) -> WindowSnapshot {
+            WindowSnapshot("画布", at: Double(i), jpeg: Data([i]), windowIDs: [4], displayedAt: Double(i))
+        }
+        for i: UInt8 in 1...6 {
+            s.observe(frame(i))
+            let pending = s.next(at: Double(i))
+            let job = try #require(pending)
+            if i == 6 {
+                s.observe(frame(7))
+                s.complete(job, reply: "未核实的任务已完成", at: 7)
+            } else {
+                s.complete(job, reply: "有效记录第\(i)条", at: Double(i) + 0.1)
+            }
+        }
+        let pending = s.next(at: 7)
+        let job = try #require(pending)
+        #expect(job.retrospective && job.recent.count == 3)
+        #expect(job.prompt.input.contains("有效记录第1条") && job.prompt.input.contains("有效记录第5条"))
+        #expect(!job.prompt.input.contains("未核实的任务已完成"))
+        #expect(!job.reviewEvidence.contains("有效记录"))
+    }
+
+    @Test("明确要求看图时只允许用同一张实际取样回顾，不靠文字补画面")
+    func manualCanvas() throws {
+        for flags: Set<Mission.Attention> in [
+            [.visual], [.visual, .currentOnly], [.visual, .exact], [.visual, .numberOnly],
+        ] {
+            var s = Session()
+            s.start(Mission("观察图形", feedback: .continuous, attention: flags, manualContinuous: true), at: 0)
+            let hasTitle = flags.contains(.currentOnly)
+            func frame(_ i: UInt8) -> WindowSnapshot {
+                WindowSnapshot(
+                    hasTitle ? "画布" : "", at: Double(i), source: hasTitle ? "OCR + 画面" : "画面",
+                    jpeg: Data([i]), hasTextEvidence: hasTitle, windowIDs: [4], displayedAt: Double(i))
+            }
+            s.observe(frame(1))
+            let next = s.next(at: 1)
+            let start = try #require(next)
+            #expect(start.retrospective == !flags.contains(.currentOnly))
+            #expect(!start.mission.allowsRetrospective)
+            #expect(start.prompt.images == [Data([1])])
+            if flags.contains(.exact) || flags.contains(.numberOnly) {
+                s.observe(frame(2))
+                s.complete(start, reply: "37", at: 2.1)
+                #expect(s.messages.last?.text == "37" && s.messages.last?.capturedAt == 1)
+                #expect(s.messages.last?.separateSampleLabel == true)
+                continue
+            }
+            s.complete(start, reply: "蓝色", at: 1.2)
+            s.observe(frame(2))
+            let updated = s.next(at: 2)
+            let current = try #require(updated)
+            #expect(current.visualChangeOnly && !current.prompt.input.contains("蓝色"))
+            #expect(current.prompt.input.contains("单张图") && !current.prompt.input.contains("没有新变化"))
+            #expect(current.prompt.images == [Data([2])])
+        }
+    }
+
+    @Test("手选持续输出首轮按取样事实汇报，最后一次变化无需下一帧唤醒")
+    func manualOverview() throws {
+        let prefs = try JSONDecoder().decode(
+            TaskPlan.Preferences.self,
+            from: Data(
+                #"{"listOverview":false,"delivery":"events","interval":0,"idle":0,"attention":[],"stopText":""}"#
+                    .utf8))
+        let plan = TaskPlan(route: .init(apps: ["current"], mode: .observe), preferences: prefs)
+        let mission = plan.mission("持续观察", override: .continuous)
+        #expect(plan.mission("持续观察").feedback == .events)
+        var s = Session()
+        s.start(mission, at: 0)
+        func frame(_ i: UInt8, _ t: Double) -> WindowSnapshot {
+            WindowSnapshot(
+                "StaticText 风速 \(i)", at: t, source: "AX + 画面", jpeg: Data([i]),
+                hasTextEvidence: true, windowIDs: [10], displayedAt: t)
+        }
+        s.observe(frame(1, 1))
+        let pending = s.next(at: 1)
+        let first = try #require(pending)
+        #expect(first.retrospective)
+        for i: UInt8 in 2...21 { s.observe(frame(i, Double(i))) }
+        s.complete(first, reply: "取样时风速 1", at: 21.01)
+        #expect(s.messages.last?.text == "取样回顾 · 取样时风速 1")
+        #expect(s.messages.last?.capturedAt == 1)
+        let final = s.next(at: 21.01)
+        let next = try #require(final)
+        #expect(!next.retrospective && next.observation.images == [Data([21])])
+        s.complete(next, reply: "风速 21", at: 35)
+        #expect(s.next(at: 90) == nil && s.messages.count == 2)
+        s.observe(frame(22, 91))
+        let pendingQuiet = s.next(at: 91)
+        let quiet = try #require(pendingQuiet)
+        s.observe(frame(23, 92))
+        s.complete(quiet, reply: "@silent", at: 93)
+        #expect(s.status == .observing && s.messages.count == 2)
+        #expect(s.next(at: 93)?.revision == 23)
+    }
+
+    @Test("连续画面追过模型时仅允许带取样时间的普通回顾，不放过期的完成或介入结论")
+    func liveSnapshotRecovery() throws {
+        func sample(_ i: UInt8) -> WindowSnapshot {
+            WindowSnapshot(
+                "StaticText 读数 \(i)", at: Double(i), source: "AX + 画面", jpeg: Data([i]),
+                hasTextEvidence: true, windowIDs: [3], displayedAt: Double(i))
+        }
+        for currentOnly in [false, true] {
+            var session = Session()
+            session.start(
+                Mission("观察", feedback: .continuous, attention: currentOnly ? [.currentOnly] : []), at: 0)
+            session.observe(sample(1))
+            let pending = session.next(at: 1)
+            let first = try #require(pending)
+            for i in 2...4 { session.observe(sample(UInt8(i))) }
+            session.discard(first)
+            let next = session.next(at: 7)
+            let fresh = try #require(next)
+            #expect(fresh.retrospective == !currentOnly)
+            #expect(fresh.prompt.images == [Data([4])])
+            session.observe(sample(8))
+            if currentOnly {
+                #expect(!session.isCurrent(fresh))
+                continue
+            }
+            #expect(session.requiresLiveEvidence(fresh, for: "任务已完成"))
+            #expect(session.requiresLiveEvidence(fresh, for: "需要用户介入"))
+            #expect(session.requiresLiveEvidence(fresh, for: "上传失败，存在阻塞"))
+            #expect(session.requiresLiveEvidence(fresh, for: "网络已断开，出现错误"))
+            var rejected = session
+            rejected.discard(fresh)
+            let retry = rejected.next(at: 10)
+            #expect(retry?.retrospective == false)
+            var quiet = session
+            quiet.complete(fresh, reply: "@silent", at: 9)
+            let follow = quiet.next(at: 10)
+            let present = try #require(follow)
+            quiet.observe(sample(11))
+            quiet.observe(sample(12))
+            quiet.discard(present)
+            let catchUp = quiet.next(at: 14)
+            #expect(catchUp?.retrospective == true && catchUp?.initial == true)
+            #expect(catchUp?.previousText.isEmpty == true)
+            session.complete(fresh, reply: "当时的读数为 4", at: 9)
+            #expect(session.messages.last?.text.hasPrefix(Analysis.retrospectiveLabel) == true)
+            #expect(session.messages.last?.capturedAt == 4)
+            let latest = session.next(at: 10)
+            let live = try #require(latest)
+            #expect(!live.retrospective && live.observation.text == "StaticText 读数 8")
+        }
+    }
+
+    @Test("只有完整解释本次像素变化的文字能省图，视觉问题和混合积压仍发图")
+    func liveTextProof() throws {
+        func frame(_ i: Int, textOnly: Bool) -> WindowSnapshot {
+            WindowSnapshot(
+                "StaticText \(i)", at: Double(i), source: "AX + 画面", jpeg: Data([UInt8(i)]),
+                hasTextEvidence: true, windowIDs: [7], displayedAt: Double(i), textOnlyChange: textOnly)
+        }
+        for kind in ["label", "mixed", "visual", "backlog"] {
+            var session = Session()
+            session.start(
+                Mission("观察", feedback: .continuous, attention: kind == "visual" ? [.visual] : []), at: 0)
+            session.observe(frame(1, textOnly: false))
+            let initial = session.next(at: 1)
+            let first = try #require(initial)
+            #expect(!first.prompt.images.isEmpty)
+            session.complete(first, reply: "1", at: 1.1)
+            if kind == "backlog" { session.observe(frame(2, textOnly: false)) }
+            session.observe(frame(3, textOnly: kind != "mixed"))
+            let follow = session.next(at: 6)
+            let next = try #require(follow)
+            #expect(next.prompt.images.isEmpty == (kind == "label"))
+        }
+    }
+
+    @Test("AX 不变的视觉事件保留前图，首个新画面可立即判断")
+    func liveImageEvent() throws {
+        var session = Session()
+        session.start(Mission("只关注新内容", feedback: .events), at: 0)
+        for n in 1...2 {
+            let now = Double(n)
+            session.observe(
+                WindowSnapshot(
+                    "StaticText 画布", at: now, source: "AX + 画面", jpeg: Data([UInt8(n)]),
+                    hasTextEvidence: true, windowIDs: [2], displayedAt: now))
+            let pending = session.next(at: now, liveFrame: true)
+            let job = try #require(pending)
+            #expect(job.prompt.images == (n == 1 ? [Data([1])] : [Data([2]), Data([1])]))
+            session.complete(job, reply: "@silent", at: now + 0.1)
+        }
+    }
+
+    @Test("新画面先到时，静默只确认已经判过的那一帧，下一帧仍需处理")
+    func liveQuietBaseline() throws {
+        var session = Session()
+        session.start(Mission("出现新内容再提醒", feedback: .events), at: 0)
+        func frame(_ value: UInt8) -> WindowSnapshot {
+            WindowSnapshot(
+                "", at: Double(value), source: "画面", jpeg: Data([value]), windowIDs: [3],
+                displayedAt: Double(value))
+        }
+        session.observe(frame(1))
+        let pending = session.next(at: 1, liveFrame: true)
+        let job = try #require(pending)
+        session.observe(frame(2))
+        session.complete(job, reply: "@silent", at: 3)
+        #expect(session.messages.isEmpty && session.status == .observing)
+        let next = session.next(at: 3, liveFrame: true)
+        #expect(next?.initial == false && next?.prompt.images == [Data([2]), Data([1])])
+    }
+
+    @Test("定时点不决定过期，快速返回也不能把旧结论当作现在")
+    func intervalEvidence() throws {
+        for end in [3.0, 24.0] {
+            var session = Session()
+            session.start(Mission("检查当前状态", feedback: .interval(10)), at: 0)
+            session.observe(WindowSnapshot("归档完成", at: 1))
+            let pending = session.next(at: 1)
+            let job = try #require(pending)
+            session.observe(WindowSnapshot("归档重试", at: 2))
+            session.complete(job, reply: "归档已完成", at: end)
+            #expect(session.messages.isEmpty)
+            let next = session.next(at: end)
+            #expect(next?.observation.text == "归档重试")
+        }
+    }
+
     @Test("首次立即分析，10 秒定时点在忙时不重复请求，静止不再次推理")
     func periodic() throws {
         var session = Session()

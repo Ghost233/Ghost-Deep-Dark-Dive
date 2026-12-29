@@ -12,7 +12,7 @@ package struct Analysis: Sendable {
     package let changes: String
     let appended: Bool
     let repetition: WindowSnapshot.Repetition?
-    let revision: Int
+    package let revision: Int
     fileprivate let catchingUp: Bool
     package let recent: [String]
     let followUp: String?
@@ -224,10 +224,13 @@ package struct Analysis: Sendable {
     // Supplement a missing marker without escalating ordinary progress or negated results.
     package static func needsCheck(_ text: String) -> Bool {
         if text.contains(/^\s*@(?:check|检查)(?:\s|$)/) { return true }
-        return declaresCompletion(text) || needsIndependentCheck(text)
-            || affirmative(text).contains(
-                /失败|(?:被|已|发现|存在|(?:^|[^否没无])有)阻塞|(?:^|[^不无])(?:需要|需)(?:你|您|用户|人工)(?:处理|介入|确认)|(?i:\b(?:failed|blocked)\b)/
-            )
+        return declaresCompletion(text) || needsIndependentCheck(text) || declaresProblem(text)
+    }
+
+    package static func declaresProblem(_ text: String) -> Bool {
+        affirmative(text).contains(
+            /失败|(?:被|已|发现|存在|(?:^|[^否没无])有)阻塞|(?:^|[^不无])(?:需要|需)(?:你|您|用户|人工)(?:处理|介入|确认)|(?i:\b(?:failed|blocked)\b)/
+        )
     }
 
     package static func declaresCompletion(_ text: String) -> Bool {
@@ -275,6 +278,7 @@ package struct Message: Sendable, Identifiable {
     package let capturedAt: TimeInterval
     package let review: Review?
     package let reasoningTokens: Int?
+    package var separateSampleLabel = false
 }
 
 /// Main-actor owned in the app. Time is monotonic and supplied by the caller.
@@ -323,7 +327,7 @@ package struct Session {
     private var urgentUpdate = false
     private var retryPastSignal: (revision: Int, line: String)?
     private var onlyNewLines = true
-    private var revision = 0
+    package private(set) var revision = 0
     private var analyzed = 0
     private var catchUp = false
     private var retryAt: TimeInterval?
@@ -331,6 +335,9 @@ package struct Session {
     private var nextDeadline: TimeInterval = 0
     package private(set) var hasNewerObservation = false
     private var inFlight: UUID?
+    package var pendingLatest: Bool {
+        mission?.manualContinuous == true && inFlight == nil && revision > analyzed && catchUp
+    }
 
     package init() {}
 
@@ -344,12 +351,16 @@ package struct Session {
     }
 
     package func requiresHistoricalLabel(_ job: Analysis) -> Bool {
-        job.retrospective && hasNewerObservation && changedRows?.isEmpty != true
+        job.retrospective && hasNewerObservation
+            && (job.observation.displayedAt != nil || changedRows?.isEmpty != true)
     }
 
     package func requiresLiveEvidence(_ job: Analysis, for claim: String) -> Bool {
-        requiresHistoricalLabel(job)
-            && (Analysis.declaresCompletion(claim) || Analysis.needsIndependentCheck(claim))
+        guard !job.pastSignal, hasNewerObservation, !isCurrent(job) || requiresHistoricalLabel(job) else {
+            return false
+        }
+        return Analysis.declaresCompletion(claim) || Analysis.needsIndependentCheck(claim)
+            || Analysis.declaresProblem(claim) || Analysis.alert(claim)
     }
 
     package func expiryReason(for job: Analysis) -> String {
@@ -539,7 +550,8 @@ package struct Session {
 
     package mutating func observe(_ observation: WindowSnapshot) {
         guard status != .paused, let mission, observation.capturedAt >= (latest?.capturedAt ?? 0) else { return }
-        if observation.localStatus != nil || observation.hasTextEvidence || observation.images.count != 1
+        if observation.localStatus != nil || (observation.hasTextEvidence && observation.displayedAt == nil)
+            || observation.images.count != 1
             || observation.source != latest?.source
         {
             confirmedImage = nil
@@ -568,7 +580,9 @@ package struct Session {
             let visualOnly = observation.canMergeVisualChanges(from: previous, for: mission)
             if !visualOnly {
                 imageOnlyChecks = 0
-                recovery = visualMisses > 0 && observation.canSeparateText(for: mission) ? .readText : nil
+                recovery =
+                    observation.displayedAt == nil && visualMisses > 0
+                        && observation.canSeparateText(for: mission) ? .readText : nil
             }
             if visualOnly && observation.recurringMotion {
                 // A slow animation may hold a frame across several polls. Learn only from recurring regions.
@@ -656,7 +670,7 @@ package struct Session {
         latest = observation
     }
 
-    package mutating func next(at now: TimeInterval) -> Analysis? {
+    package mutating func next(at now: TimeInterval, revisit: Bool = false, liveFrame: Bool = false) -> Analysis? {
         guard let mission, let latest else { return nil }
         guard inFlight == nil || currentRequest == inFlight else { return nil }
         if let retryAt {
@@ -666,7 +680,8 @@ package struct Session {
         }
         // Don't immediately restart a slow visual request for every intermediate animation frame.
         // New text, missing coverage, user-directed visual tracking and actions bypass this delay.
-        if recovery != .readText, visualBacklog, let dirtySince, analyzed > 0, pendingSignals.isEmpty,
+        if !pendingLatest, recovery != .readText, visualBacklog, let dirtySince, analyzed > 0,
+            pendingSignals.isEmpty,
             now
                 < min(
                     max(lastChange, dirtySince, motion?.last ?? 0) + 1.2,
@@ -675,7 +690,7 @@ package struct Session {
             return nil
         }
         // Only real rewrites count. New images must neither cancel nor prolong a text retry.
-        if catchUp, let edits = textEdits, edits.last > edits.first,
+        if !pendingLatest, catchUp, let edits = textEdits, edits.last > edits.first,
             latest.hasTextEvidence, latest.localStatus == nil, !urgentUpdate, retryPastSignal == nil,
             now < min(edits.last + 0.7, edits.deadline),
             !mission.requestsEveryChange, !mission.tracksVisualDetails
@@ -689,7 +704,7 @@ package struct Session {
         {
             return nil
         }
-        if mission.feedback == .events, let dirtySince, analyzed > 0,
+        if mission.feedback == .events, !liveFrame, let dirtySince, analyzed > 0,
             now < min(lastChange + 0.6, dirtySince + 2)
         {
             return nil
@@ -707,7 +722,7 @@ package struct Session {
         let idle =
             revision == analyzed && !idleReported && latest.localStatus == nil
             && mission.idleSeconds.map { now - lastChange >= Double($0) } == true
-        guard revision != analyzed || idle || recovery == .checkImage else {
+        guard revisit || revision != analyzed || idle || recovery == .checkImage else {
             if case .interval = mission.feedback { status = .unchanged }
             return nil
         }
@@ -727,6 +742,15 @@ package struct Session {
             input = WindowSnapshot(
                 rows.joined(separator: "\n"), at: latest.capturedAt, source: "AX",
                 coverage: latest.coverage, windowIDs: latest.windowIDs)
+        } else if latest.textOnlyChange, latest.hasTextEvidence, latest.hasAXLabels,
+            mission.feedback == .continuous, !mission.tracksVisualDetails, analyzed >= scopeStart,
+            analyzed > 0, revision == analyzed + 1, latest.text != confirmedText,
+            latest.windowIDs.count == 1, signals.isEmpty, !catchingUp, !idle
+        {
+            // The full picture remains in latest. Only this request can rely on the changed label alone.
+            input = WindowSnapshot(
+                latest.text, at: latest.capturedAt, source: "AX", coverage: latest.coverage,
+                windowIDs: latest.windowIDs, displayedAt: latest.displayedAt, textOnlyChange: true)
         } else {
             input = latest
         }
@@ -735,12 +759,23 @@ package struct Session {
         // A slow request may always finish in the quiet gap between two edits.
         // After a third miss, don't require another recent edit to bound the next report.
         let behind = textMisses >= 3 || (textMisses == 2 && lastChange + 1.5 > now)
+        let rollingImage = visualMisses > 0 && input.displayedAt != nil && input.images.count == 1
+        // Select the scope of the answer before inference. A late live conclusion is
+        // never relabelled as history. A follow-up still needs its actual live context.
+        let firstSnapshot = mission.manualContinuous && revision == 1 && analyzed == 0 && followUp == nil
         let retrospective =
-            behind && mission.feedback == .continuous
-            && !urgentUpdate && !idle && past == nil && signals.isEmpty && !onlyNewLines
+            (firstSnapshot || rollingImage || (behind && input.images.isEmpty && input.hasTextEvidence))
+            && mission.feedback == .continuous
+            && !urgentUpdate && !idle && past == nil && signals.isEmpty
+            && (!onlyNewLines || mission.manualContinuous)
             && (analyzed > 0 || followUp == nil) && input.localStatus == nil
-            && input.images.isEmpty && input.hasTextEvidence && input.windowIDs.count <= 1
-            && mission.allowsRetrospective
+            && input.windowIDs.count <= 1 && input.images.count <= 1
+            && mission.allowsSnapshot(withImage: input.images.count == 1)
+        // A bounded snapshot gets one turn. The next slot belongs to the live screen,
+        // even if the snapshot was silent or could not support a conclusion.
+        if rollingImage && retrospective { visualMisses = 0 }
+        // An initial @silent acknowledges the sample, but gives the user no factual baseline.
+        let needsOverview = rollingImage && retrospective && milestones.isEmpty
         let oscillation = readings.current.flatMap { $0.switches >= 4 && !$0.notified && !idle ? $0 : nil }
         let points =
             mission.feedback == .continuous && oscillation == nil && !idle && past == nil && signals.isEmpty
@@ -750,6 +785,9 @@ package struct Session {
             analyzed > 0 && analyzed >= scopeStart && !idle && !retrospective && !textRecovery
                 && signals.isEmpty && oscillation == nil && points.isEmpty && interimVisibility == nil
             ? input.repetition(from: confirmedText, for: mission, appended: appended) : nil
+        let recall =
+            (followUp != nil && analyzed == 0)
+            || (mission.manualContinuous && retrospective && analyzed > 0)
         let request = Analysis(
             mission: mission, observation: input, textRecovery: textRecovery, pastSignal: past != nil,
             retrospective: retrospective, changes: past == nil ? changes : "",
@@ -762,7 +800,7 @@ package struct Session {
                 }
             },
             followUp: analyzed == 0 ? followUp : nil,
-            earlierFeedback: followUp != nil && analyzed == 0
+            earlierFeedback: recall
                 ? (milestones + checkpoints).sorted { $0.at < $1.at }.compactMap { item in
                     guard !messages.suffix(3).contains(where: { $0.id == item.id }) else { return nil }
                     return item.text
@@ -771,10 +809,12 @@ package struct Session {
             oscillation: oscillation, intermediateReadings: points,
             interimVisibility: !idle && past == nil && signals.isEmpty && points.isEmpty ? interimVisibility : nil,
             lastShown: messages.last?.text, visibleFacts: visibleFacts, titleAlreadyReported: titleAlreadyReported,
-            quietSeconds: idle ? mission.idleSeconds : nil, previousText: confirmedText,
-            referenceImage: confirmedImage == latest.jpeg ? nil : confirmedImage,
+            quietSeconds: idle ? mission.idleSeconds : nil, previousText: needsOverview ? "" : confirmedText,
+            referenceImage: confirmedImage == latest.jpeg
+                || (latest.hasTextEvidence && latest.text != confirmedText)
+                ? nil : confirmedImage,
             reportedEvents: reportedEvents, knownEvents: knownEvents, unkeyedReply: unkeyedReply,
-            initial: analyzed == 0 && past == nil)
+            initial: (analyzed == 0 && past == nil) || needsOverview)
         if past == nil {
             // Only the first request seeing an urgent update jumps the queue. Later redraws can settle.
             urgentUpdate = false
@@ -831,6 +871,13 @@ package struct Session {
     }
 
     private mutating func waitForNewerObservation(after request: Analysis) {
+        if !request.retrospective, let latest, latest.displayedAt != nil, request.revision >= scopeStart,
+            latest.sameScope(as: request.observation),
+            revision > request.revision + (request.mission.manualContinuous ? 0 : 1)
+        {
+            // Several new pictures overtook a whole turn. Bound the *next* observation in time.
+            visualMisses = min(3, visualMisses + 1)
+        }
         if analyzed >= scopeStart, let latest {
             interimVisibility = request.interimRow(whenRestored: latest)
         }
@@ -856,7 +903,8 @@ package struct Session {
         }
         // A picture change can repeatedly overtake the same text update. Discard the old answer,
         // make a fresh text-only request, then inspect the latest picture in the same network slot.
-        if let latest, latest.sameScope(as: request.observation), latest.canSeparateText(for: request.mission),
+        if let latest, latest.displayedAt == nil, latest.sameScope(as: request.observation),
+            latest.canSeparateText(for: request.mission),
             request.followUp == nil, request.quietSeconds == nil
         {
             visualMisses = min(3, visualMisses + 1)
@@ -900,10 +948,10 @@ package struct Session {
         retryDelay = min(60, retryDelay * 2)
     }
 
-    private func canFinishSnapshot(_ request: Analysis, streamed: Bool, at now: TimeInterval) -> Bool {
+    private func canFinishSnapshot(_ request: Analysis, streamed: Bool) -> Bool {
         switch request.mission.feedback {
         case .continuous: streamed || onlyNewLines
-        case .interval(let seconds): now - request.observation.capturedAt < Double(seconds)
+        case .interval: onlyNewLines
         case .events: false
         }
     }
@@ -934,6 +982,11 @@ package struct Session {
         let checkedText = request.textRecovery && changedRows?.isEmpty == true && isCurrent(request)
         let recordedWindow = request.retrospective && isCurrent(request)
         let historical = requiresHistoricalLabel(request)
+        // Silence consumes only the sample the model actually saw. Keep later frames pending.
+        let quietFrame =
+            (request.mission.feedback == .events || (request.mission.manualContinuous && !request.initial))
+            && reply == "@silent" && request.revision != revision
+            && request.observation.displayedAt != nil && latest?.sameScope(as: request.observation) == true
         let needsLiveCheck = reply.map { requiresLiveEvidence(request, for: $0) } == true
         let stillVisible =
             !checkedText && revision != request.revision
@@ -943,7 +996,7 @@ package struct Session {
             } == true
         guard release(request) else { return }
         retryDelay = 5
-        if request.revision < scopeStart || (request.retrospective && (!recordedWindow || needsLiveCheck)) {
+        if request.revision < scopeStart || needsLiveCheck || (request.retrospective && !recordedWindow) {
             waitForNewerObservation(after: request)
             return
         }
@@ -973,12 +1026,14 @@ package struct Session {
                 changes = ""
                 onlyNewLines = true
             } else if latest?.localStatus == nil,
-                recordedWindow || stillVisible || canFinishSnapshot(request, streamed: wasStreaming, at: now)
+                quietFrame || recordedWindow || stillVisible || canFinishSnapshot(request, streamed: wasStreaming)
             {
                 // A rolling log can change faster than inference. Retain the original capture time.
                 if changes.hasPrefix(request.changes) { changes.removeFirst(request.changes.count) }
                 // Stay in catch-up while every generation sees newer input, until a turn finishes in sync.
-                catchUp = request.mission.feedback == .continuous && request.catchingUp
+                catchUp =
+                    request.mission.feedback == .continuous
+                    && (request.catchingUp || request.mission.manualContinuous)
                 if historical {
                     // Keep the same deadline as a normal retry. Only an image-to-text
                     // recovery can request extra settling time.
@@ -1000,17 +1055,19 @@ package struct Session {
             status = .observing
             guard request.observation.localStatus == nil else { return }
             confirmedText = request.observation.text
-            if request.mission.feedback == .events, !request.observation.hasTextEvidence,
+            if request.mission.feedback == .events,
+                !request.observation.hasTextEvidence || request.observation.displayedAt != nil,
                 request.observation.images.count == 1
             {
                 confirmedImage = request.observation.jpeg
             }
             if request.quietSeconds != nil && request.revision == revision { idleReported = true }
         }
-        guard let reply else { return }
+        guard let reply, !quietFrame else { return }
         let text: String
+        let separateLabel = historical && request.mission.requiresExactFormat
         if let parsed = request.parsedReply(reply) {
-            text = historical ? Analysis.retrospectiveLabel + parsed.text : parsed.text
+            text = historical && !separateLabel ? Analysis.retrospectiveLabel + parsed.text : parsed.text
             if let key = parsed.key {
                 reportedEvents = Array((reportedEvents + [key]).suffix(40))
                 knownEvents.append(Analysis.eventKey(key))
@@ -1031,7 +1088,7 @@ package struct Session {
         messages.append(
             Message(
                 id: UUID(), text: String(text.prefix(4096)), at: now, capturedAt: request.observation.capturedAt,
-                review: review, reasoningTokens: reasoningTokens))
+                review: review, reasoningTokens: reasoningTokens, separateSampleLabel: separateLabel))
         if !historical, request.revision == revision {
             titleCopies = request.pendingTitleCopies(after: text)
         }

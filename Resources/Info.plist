@@ -8,14 +8,14 @@
     <key>CFBundleExecutable</key><string>DeepDarkDive</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>0.1.3</string>
-    <key>CFBundleVersion</key><string>4</string>
+    <key>CFBundleShortVersionString</key><string>0.1.4</string>
+    <key>CFBundleVersion</key><string>5</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAccessibilityUsageDescription</key>
-    <string>读取目标窗口文字与结构。仅在你启动操作模式后按已核对的导航按钮或方向键。</string>
+    <string>读取目标窗口文字与控件。仅在你开启实验性操作并手动开始后，才可操作控件、输入文字或发送键鼠事件。</string>
     <key>NSInputMonitoringUsageDescription</key>
     <string>操作期间检测手动接管和 Esc 暂停，不记录按键内容。</string>
     <key>NSScreenCaptureUsageDescription</key>

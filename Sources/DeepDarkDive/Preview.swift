@@ -118,6 +118,17 @@ enum Preview {
             desk.mode = .follow
             let mission = Mission(desk.prompt, feedback: .continuous)
             let answer = card.body
+            desk.monitor.start(mission, source: Story()) { _, _ in
+                try await Task.sleep(for: .seconds(20))
+                return Inference(text: answer, firstToken: nil, total: 20)
+            }
+            for _ in 0..<80 where desk.pendingStatus == nil { try await Task.sleep(for: .milliseconds(20)) }
+            guard desk.pendingStatus != nil, !desk.showRunningTask else { throw CaptureProblem.failed }
+            desk.monitor.received(HTTPActivity(model: desk.model))
+            try save(CommandView(desk: desk).frame(width: 464, height: 620), "pending")
+            try save(LiveView(desk: desk).frame(width: live.width, height: live.height), "pending-min")
+            desk.stop()
+            desk.monitor.clearTurns()
             desk.monitor.start(mission, source: Story()) { job, update in
                 if job.mission != mission {
                     await update("登录测试已经等待确认。编译仍在继续，进度从 40% 到了 85%")

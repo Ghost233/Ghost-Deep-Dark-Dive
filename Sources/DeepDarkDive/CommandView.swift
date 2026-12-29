@@ -101,9 +101,7 @@ struct CommandView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if desk.opening {
-                openingPanel
-            } else if desk.settings && desk.scriptPage != nil {
+            if desk.settings && desk.scriptPage != nil {
                 ScriptInspector(desk: desk)
             } else if desk.settings {
                 ScrollView {
@@ -113,19 +111,22 @@ struct CommandView: View {
                 TurnHistory(desk: desk)
                 Divider()
                 actions.padding(14)
-            } else if desk.monitor.active {
+            } else if desk.showRunningTask {
                 runningTask
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 13) {
-                        composer
-                        targetPicker
-                        VStack(alignment: .leading, spacing: 7) {
-                            ModePicker(desk: desk)
-                            Text(desk.hint).font(.callout).foregroundStyle(.secondary).lineSpacing(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        delivery
+                        Group {
+                            composer
+                            targetPicker
+                            VStack(alignment: .leading, spacing: 7) {
+                                ModePicker(desk: desk)
+                                Text(desk.hint).font(.callout).foregroundStyle(.secondary).lineSpacing(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            delivery
+                        }.disabled(desk.opening || desk.monitor.active)
+                        if !desk.candidates.isEmpty { applicationChoices }
                         if !desk.issue.isEmpty { Text(desk.issue).foregroundStyle(.orange) }
                         if let hint = desk.permissionHint {
                             Button {
@@ -140,7 +141,14 @@ struct CommandView: View {
                                 }
                             }.buttonStyle(.plain)
                         }
-                        if desk.monitor.session.status != .stopped || desk.monitor.lastNotice != nil { history }
+                        if desk.monitor.session.status != .stopped || desk.monitor.lastNotice != nil {
+                            if desk.pendingStatus == nil || desk.monitor.lastNotice != nil
+                                || desk.monitor.toolProgress != nil || !desk.monitor.session.messages.isEmpty
+                                || metricsVisible
+                            {
+                                history
+                            }
+                        }
                     }.padding(16)
                 }
                 Divider()
@@ -152,31 +160,21 @@ struct CommandView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .pane()
         .onChange(of: desk.monitor.turns.isEmpty) { if desk.monitor.turns.isEmpty { desk.showsTurns = false } }
-        .onExitCommand { if desk.opening { desk.stop() } else { desk.hide() } }
+        .onExitCommand { if desk.opening { desk.cancelOpening() } else { desk.hide() } }
     }
 
-    private var openingPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                if desk.candidates.isEmpty { ProgressView().controlSize(.small) }
-                Text(desk.openingText).font(.headline)
+    private var applicationChoices: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(desk.openingText).font(.headline)
+            ForEach(desk.candidates) { app in
+                Button {
+                    desk.choose(app)
+                } label: {
+                    Text(verbatim: app.detail).frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true).padding(10).well()
+                }.buttonStyle(.plain)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(desk.candidates) { app in
-                        Button {
-                            desk.choose(app)
-                        } label: {
-                            Text(verbatim: app.detail).frame(maxWidth: .infinity, alignment: .leading)
-                                .fixedSize(horizontal: false, vertical: true).padding(10).well()
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-            Button(action: desk.stop) {
-                Label("取消启动", systemImage: "stop.fill").frame(maxWidth: .infinity)
-            }.controlSize(.large)
-        }.padding(16)
+        }
     }
 
     private var header: some View {
@@ -276,7 +274,7 @@ struct CommandView: View {
         HStack(spacing: 6) {
             if desk.mode.acts {
                 Image(systemName: "hand.raised.fill").foregroundStyle(tint)
-                Text("最多 20 步 · Esc 暂停，连按两次强制终止").font(.callout)
+                Text("每轮最多 20 步 · Esc 暂停，连按两次强制终止").font(.callout)
                 Spacer()
             } else {
                 Image(systemName: desk.feedback == .events ? "bell" : "text.bubble")
@@ -291,7 +289,11 @@ struct CommandView: View {
                     .accessibilityLabel("反馈方式，\(desk.replyMode.rawValue)")
                     .help("默认持续观察，有新信息时显示反馈。可以改为只在命中时提醒。")
                 Spacer()
-                Text(desk.deliveryHint).font(.callout).foregroundStyle(.secondary)
+                Text(
+                    desk.monitor.active
+                        ? desk.monitor.session.mission?.feedback.label ?? desk.deliveryHint : desk.deliveryHint
+                )
+                .font(.callout).foregroundStyle(.secondary)
             }
         }.frame(height: 20)
     }
@@ -317,12 +319,16 @@ struct CommandView: View {
             }.frame(maxHeight: .infinity)
             Divider()
             VStack(spacing: 11) {
-                if desk.mode.acts {
+                if let message = desk.monitor.confirmation {
+                    ActionConfirmation(monitor: desk.monitor, message: message)
+                } else if desk.mode.acts {
                     Text("Esc 暂停 · 连按两次 Esc 强制终止").font(.caption).foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 8) {
                         TextField("补充要求或追问…", text: $desk.followUp)
-                            .textFieldStyle(.plain).focused($typing).onSubmit(desk.sendFollowUp)
+                            .textFieldStyle(.plain).focused($typing).onSubmit(desk.sendFollowUp).disabled(
+                                desk.opening
+                            )
                             .accessibilityLabel("补充要求或追问").onAppear { typing = true }
                         Button(action: desk.sendFollowUp) {
                             Image(systemName: "arrow.up.circle.fill").font(.system(size: 23))
@@ -339,32 +345,39 @@ struct CommandView: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 8) {
-            if desk.monitor.active {
-                Button {
-                    desk.monitor.pause()
-                } label: {
-                    Label("暂停", systemImage: "pause.fill").frame(maxWidth: .infinity, minHeight: 32).well()
-                }.buttonStyle(.plain)
-            } else {
-                Button(action: desk.start) {
-                    HStack {
-                        Spacer()
-                        Label(desk.actionTitle, systemImage: desk.mode.acts ? "hand.tap.fill" : "play.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                        Spacer()
-                    }.overlay(alignment: .trailing) {
-                        Text("⌘ ↩").font(.caption.weight(.medium)).opacity(0.85).padding(.trailing, 13)
-                    }.frame(height: 37).foregroundStyle(.white)
-                        .background(tint, in: RoundedRectangle(cornerRadius: 10))
-                        .opacity(desk.ready ? 1 : 0.48)
-                }.buttonStyle(.plain).disabled(!desk.ready).keyboardShortcut(.return, modifiers: .command)
-            }
-            if desk.monitor.session.status != .stopped {
-                Button(action: desk.stop) {
-                    Label("停止", systemImage: "stop.fill").padding(.horizontal, 18)
-                        .frame(height: 34).foregroundStyle(.red).well()
-                }.buttonStyle(.plain)
+        VStack(spacing: 8) {
+            if let label = desk.pendingStatus { PendingLine(label: label) }
+            HStack(spacing: 8) {
+                if desk.opening {
+                    Button(action: desk.cancelOpening) {
+                        Label("取消启动", systemImage: "stop.fill").frame(maxWidth: .infinity, minHeight: 32).well()
+                    }.buttonStyle(.plain)
+                } else if desk.monitor.active {
+                    Button {
+                        desk.monitor.pause()
+                    } label: {
+                        Label("暂停", systemImage: "pause.fill").frame(maxWidth: .infinity, minHeight: 32).well()
+                    }.buttonStyle(.plain)
+                } else {
+                    Button(action: desk.start) {
+                        HStack {
+                            Spacer()
+                            Label(desk.actionTitle, systemImage: desk.mode.acts ? "hand.tap.fill" : "play.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                        }.overlay(alignment: .trailing) {
+                            Text("⌘ ↩").font(.caption.weight(.medium)).opacity(0.85).padding(.trailing, 13)
+                        }.frame(height: 37).foregroundStyle(.white)
+                            .background(tint, in: RoundedRectangle(cornerRadius: 10))
+                            .opacity(desk.ready ? 1 : 0.48)
+                    }.buttonStyle(.plain).disabled(!desk.ready).keyboardShortcut(.return, modifiers: .command)
+                }
+                if !desk.opening && desk.monitor.session.status != .stopped {
+                    Button(action: desk.stop) {
+                        Label("停止", systemImage: "stop.fill").padding(.horizontal, 18)
+                            .frame(height: 34).foregroundStyle(.red).well()
+                    }.buttonStyle(.plain)
+                }
             }
         }
     }
@@ -384,6 +397,10 @@ struct CommandView: View {
             if let note = desk.monitor.sample?.observation.coverage, !note.isEmpty {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
+            if let progress = desk.monitor.toolProgress {
+                Label(progress, systemImage: "list.bullet.rectangle").font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let detail = desk.monitor.waitingDetail {
                 Label(detail, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -396,7 +413,7 @@ struct CommandView: View {
                 metrics
             }
             if desk.monitor.session.partial.isEmpty, let card = desk.monitor.lastNotice,
-                card.kind == .problem || card.kind == .analyzing || card.kind == .waiting
+                card.kind == .problem || card.kind == .waiting
                     || card.kind == .unchanged || desk.monitor.session.messages.isEmpty
             {
                 if card.kind == .problem {
@@ -421,7 +438,8 @@ struct CommandView: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(11)
                 .background(Color.dive.opacity(0.075), in: RoundedRectangle(cornerRadius: 11))
             } else if desk.monitor.session.messages.isEmpty && desk.monitor.lastNotice == nil
-                && desk.monitor.active && desk.monitor.catchUpStatus == nil && desk.monitor.waitingDetail == nil
+                && desk.monitor.active && desk.pendingStatus == nil && desk.monitor.toolProgress == nil
+                && desk.monitor.catchUpStatus == nil && desk.monitor.waitingDetail == nil
             {
                 Text(
                     desk.monitor.sample == nil
@@ -434,6 +452,7 @@ struct CommandView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text(captured, format: .dateTime.hour().minute().second())
+                        if item.separateSampleLabel { Text("取样回顾") }
                         if metricsVisible, let tokens = item.reasoningTokens {
                             Text("· 思考 \(tokens) token")
                         }
@@ -577,8 +596,10 @@ private struct TurnHistory: View {
                                         Spacer()
                                         stamp(item)
                                     }
-                                    Text(verbatim: item.reason ?? item.result).font(.caption)
-                                        .foregroundStyle(.secondary).lineLimit(1)
+                                    HStack(spacing: 5) {
+                                        Text(item.stage.rawValue).fontWeight(.medium)
+                                        Text(verbatim: item.reason ?? item.result).lineLimit(1)
+                                    }.font(.caption).foregroundStyle(.secondary)
                                 }.padding(.vertical, 10).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             Divider()
@@ -602,7 +623,7 @@ private struct TurnHistory: View {
         switch turn.outcome {
         case .blocked, .failed: .orange
         case .silent, .discarded: .secondary
-        case .published, .sent: .dive
+        case .published, .sent, .read: .dive
         }
     }
 
@@ -616,10 +637,26 @@ private struct TurnHistory: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
+                        Text(turn.stage.rawValue).fontWeight(.semibold)
+                        Text(turn.outcome.rawValue).foregroundStyle(tint(turn))
+                        Spacer()
+                        Text("画面 \(turn.sampleRevision) → \(turn.finalRevision)")
+                    }
+                    HStack(spacing: 5) {
+                        Text("取样")
+                        Text(turn.sampledAt, format: .dateTime.hour().minute().second())
+                        if turn.retrospective { Text("· 取样回顾") }
+                    }.foregroundStyle(.secondary)
+                    if let reason = turn.reason {
+                        Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+                .font(.callout.monospacedDigit()).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(11).well()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
                         Text("主脑原答").fontWeight(.semibold)
-                        if turn.outcome == .discarded || turn.outcome == .blocked {
-                            Text(turn.outcome.rawValue).foregroundStyle(Color.orange)
-                        }
                         Text(verbatim: turn.mainModel).font(.caption)
                             .lineLimit(1).truncationMode(.middle)
                         Spacer()
@@ -677,12 +714,6 @@ private struct TurnHistory: View {
                     )
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if let reason = turn.reason, turn.outcome != .blocked,
-                    turn.earlierCheck == nil || turn.outcome == .discarded
-                {
-                    Text(reason).font(.callout).foregroundStyle(.secondary).fixedSize(
-                        horizontal: false, vertical: true)
-                }
                 if !turn.result.isEmpty {
                     Text(verbatim: turn.result).textSelection(.enabled).lineSpacing(3).fixedSize(
                         horizontal: false, vertical: true)
@@ -708,5 +739,26 @@ private struct TurnHistory: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }.font(.callout)
+    }
+}
+
+struct ActionConfirmation: View {
+    let monitor: Monitor
+    let message: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let message {
+                Label("请确认这一步", systemImage: "hand.raised.fill").foregroundStyle(.orange).font(.headline)
+                ScrollView {
+                    Text(verbatim: message).font(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 80)
+            }
+            HStack {
+                Button("拒绝并暂停") { monitor.confirm(false) }
+                Spacer()
+                Button("仅允许这一次") { monitor.confirm(true) }.buttonStyle(.borderedProminent)
+            }
+        }.padding(10).well()
     }
 }

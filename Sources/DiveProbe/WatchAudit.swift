@@ -20,6 +20,7 @@ final class WatchAudit {
     private var repeats = 0
     private var last = [String]()
     private var visible = Set<UUID>()
+    private var silent = Set<UUID>()
     private var serial = [UUID: Int]()
     private var previous = [String]()
     private var inFlight = Set<UUID>()
@@ -33,6 +34,7 @@ final class WatchAudit {
     private struct Reader: SampleSource {
         let source: ScopeReader
         let audit: WatchAudit
+        var updates: AsyncStream<Void>? { source.updates }
         func sample() async throws -> Sample {
             do {
                 let value = try await source.sample()
@@ -71,11 +73,11 @@ final class WatchAudit {
         let frame = value.observation
         if frame.coverage.contains("部分") { partialReads += 1 }
         let lines = frame.text.components(separatedBy: .newlines)
-        guard lines != last else { return }
+        guard value.visualChanged || lines != last else { return }
         changes += 1
         if changes == 1 || frame.localStatus != nil || !frame.images.isEmpty {
             log(
-                "AX \(changes) lines=\(lines.count) chars=\(frame.text.count) partial=\(frame.coverage.contains("部分")) hidden=\(frame.localStatus != nil) images=\(frame.images.count)"
+                "SAMPLE \(changes) visual=\(value.visualChanged) readMs=\(Int(value.readTime * 1000)) recurring=\(frame.recurringMotion) lines=\(lines.count) chars=\(frame.text.count) partial=\(frame.coverage.contains("部分")) hidden=\(frame.localStatus != nil) images=\(frame.images.count)"
             )
         }
         last = lines
@@ -86,7 +88,7 @@ final class WatchAudit {
         serial[job.id] = requests
         images += job.observation.images.count
         log(
-            "BEGIN \(requests) images=\(job.observation.images.count) rev=\(changes) input=\(job.prompt.input.count) delta=\(job.changes.count)"
+            "BEGIN \(requests) images=\(job.observation.images.count) rev=\(changes) input=\(job.prompt.input.count) delta=\(job.changes.count) historical=\(job.retrospective) transient=\(job.transientSignals.count)"
         )
     }
 
@@ -94,6 +96,7 @@ final class WatchAudit {
         returns += 1
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines).replacing(/^@check\n/, with: "")
         let repeated = previous.contains(text)
+        if text == "@silent" { silent.insert(job.id) }
         let tokens = Set(zip(text, text.dropFirst()).map { String([$0, $1]) })
         let overlap =
             previous.compactMap { old -> Double? in
@@ -101,8 +104,9 @@ final class WatchAudit {
                 return Double(tokens.intersection(other).count) / Double(max(1, tokens.union(other).count))
             }.max() ?? 0
         if text != "@silent" { previous = Array((previous + [text]).suffix(20)) }
+        func ms(_ time: TimeInterval?) -> String { time.map { String(Int(($0 * 1000).rounded())) } ?? "-" }
         log(
-            "REPLY \(serial[job.id] ?? -1) chars=\(text.count) exact=\(repeated) nearest=\(Int(overlap*100)) first=\(Int((result.firstToken ?? 0)*1000)) silent=\(text == "@silent")"
+            "REPLY \(serial[job.id] ?? -1) chars=\(text.count) exact=\(repeated) nearest=\(Int(overlap*100)) first=\(ms(result.firstToken)) silent=\(text == "@silent") prefillMs=\(ms(result.prefillDuration)) decodeMs=\(ms(result.decodeDuration)) critical=\(Analysis.needsIndependentCheck(text) || Analysis.declaresCompletion(text))"
         )
     }
 
@@ -111,9 +115,12 @@ final class WatchAudit {
         let screen = record.screen?.rawValue ?? (record.errors[.screen] == nil ? "-" : "error")
         let review = record.review?.rawValue ?? (record.errors[.review] == nil ? "-" : "error")
         log(
-            "TURN \(serial[record.id] ?? record.number) script=\(script) fast=\(screen) final=\(review) outcome=\(record.outcome.rawValue)"
+            "TURN \(serial[record.id] ?? record.number) stage=\(record.stage.rawValue) sample=\(record.sampleRevision) latest=\(record.finalRevision) script=\(script) fast=\(screen) final=\(review) outcome=\(record.outcome.rawValue)"
         )
-        if record.outcome != .published { serial[record.id] = nil }
+        if record.outcome != .published {
+            serial[record.id] = nil
+            silent.remove(record.id)
+        }
         visible.remove(record.id)
     }
 
@@ -122,6 +129,11 @@ final class WatchAudit {
         if notice.kind == .streaming {
             if visible.insert(notice.id).inserted { log("PREVIEW \(id)") }
         } else if notice.kind == .summary || notice.kind == .event {
+            if silent.remove(notice.id) != nil {
+                serial[notice.id] = nil
+                log("NOTICE \(id) baseline")
+                return
+            }
             let merged = lastCard == notice.id
             if merged { updates += 1 } else { cards += 1 }
             if !merged && lastText == notice.body { repeats += 1 }

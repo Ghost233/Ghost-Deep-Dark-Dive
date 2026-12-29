@@ -39,7 +39,8 @@ struct FramePreview: View {
 
 @MainActor final class FloatingPanel: NSPanel {
     let layout: PanelLayout
-    override var canBecomeKey: Bool { layout == .focus || adjustment != nil }
+    private var editingLive = false
+    override var canBecomeKey: Bool { layout == .focus || adjustment != nil || editingLive }
     override var canBecomeMain: Bool { false }
     private let preferences: UserDefaults
     private var key: String { "panel.frame." + layout.rawValue }
@@ -206,7 +207,19 @@ struct FramePreview: View {
         if !adjustment.wasKey && layout == .live { resignKey() }
     }
 
+    func editLive(_ enabled: Bool) {
+        guard layout == .live else { return }
+        editingLive = enabled
+        if enabled {
+            makeKey()
+        } else if isKeyWindow && adjustment == nil {
+            makeFirstResponder(nil)
+            resignKey()
+        }
+    }
+
     override func orderOut(_ sender: Any?) {
+        editLive(false)
         finishAdjustment(commit: false)
         super.orderOut(sender)
     }

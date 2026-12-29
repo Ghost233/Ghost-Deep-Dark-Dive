@@ -4,7 +4,7 @@
 
 ## 准备环境
 
-使用 macOS 和完整的 Xcode。工程使用 Swift 6、Swift Package Manager 和系统框架，没有第三方 Swift 包依赖。部署目标为 macOS 14。预览归档脚本只接受 arm64 构建。
+使用 macOS 和完整的 Xcode。工程使用 Swift 6 和 Swift Package Manager。首次构建需下载 [Swift AI SDK](https://github.com/teunlao/swift-ai-sdk/tree/v0.20.0) 及其依赖，具体版本由 [Package.resolved](../Package.resolved) 锁定。部署目标为 macOS 14。预览归档脚本只接受 arm64 构建。
 
 ```bash
 git clone https://github.com/Ghost233/Ghost-Deep-Dark-Dive.git
@@ -15,6 +15,12 @@ swift test --no-parallel
 ```
 
 只需要运行调试版本时，执行 `.build/debug/DeepDarkDive`。macOS 对命令行进程和应用包的权限判断可能不同。日常使用建议运行完整应用包。
+
+## 通用操作
+
+[工具定义](../Sources/DiveMac/MacAgent.swift)通过 Swift AI SDK 注册。主脑每次返回一次工具调用，参数须通过结构检查和当前窗口校验。只读观察没有操作入口。主脑、脚本、快筛、复核及人工确认分别处理提议、授权和执行反馈。窗口内容没有授予权限的能力。
+
+[FreefallInput](../Vendor/FreefallInput)从 [Freefall 97f98bf](https://github.com/walidboulanouar/freefall/tree/97f98bf46f8c0a16b076d06df7ee9cda64954deb/app/Sources) 的 FreefallCore 和 FreefallClient 提取并适配键位、键盘布局、坐标映射、事件规划及投递。[MIT 许可](../Resources/Freefall-LICENSE.txt)随应用分发。本项目改为绑定已核对的窗口编号，以窗口点为坐标，使用自己的事件标记，并将文字中的换行保留为文字。无需 Freefall 服务。工具名、接收窗口、执行结果和权限见[使用指南](guide.md#操作工具)。
 
 ## 生成应用包
 
@@ -39,7 +45,7 @@ swift test --no-parallel
 | --- | --- |
 | [DeepDarkDive](../Sources/DeepDarkDive) | 菜单栏、首次引导、模型配置、两种浮窗和逐轮回看 |
 | [DiveCore](../Sources/DiveCore) | 会话状态、记忆和变化比较、请求及响应校验、内置检查脚本 |
-| [DiveMac](../Sources/DiveMac) | macOS 窗口、辅助功能、画面采集、文字识别、调度和操作检查 |
+| [DiveMac](../Sources/DiveMac) | macOS 窗口、辅助功能、画面采集、文字识别、调度和 [SDK 工具循环](../Sources/DiveMac/MacAgent.swift) |
 | [DiveProbe](../Sources/DiveProbe) | 独立的开发测试程序。预览 DMG 不包含它 |
 | [DiveCoreTests](../Tests/DiveCoreTests) | 自动化测试。网络用例使用临时本机服务 |
 | [Fixtures](../Tests/Fixtures) | 离线回放、合成模型测试和自建测试窗口 |
@@ -51,6 +57,8 @@ swift test --no-parallel
 ```bash
 swift test --filter 'originalRequest|unchangedUntilStart|readMeaning'
 ```
+
+修改操作工具时，可用 `swift test --filter 'agentLoop|scopedRows|revisitList'` 检查工具请求隔离、拒绝派发、范围和轮询。用可复位的真实窗口验证时，独立检查选中状态、详情变化和前台应用。短时间内切换多项时，正确的工具调用不等于已经读到相应正文。
 
 提交前再运行完整检查。
 
@@ -82,7 +90,7 @@ mkdir -p "$out"
 for name in ReminderReplay ScheduleReplay ObservationReplay; do
     xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 \
         -package-name ghost_deep_dark_dive -I .build/debug \
-        .build/debug/DiveCore.o .build/debug/DiveMac.o \
+        .build/debug/*.o \
         "Tests/Fixtures/$name.swift" -o "$out/$name"
     "$out/$name"
     echo "$name exit=0"

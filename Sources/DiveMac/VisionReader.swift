@@ -4,6 +4,47 @@ import ImageIO
 import UniformTypeIdentifiers
 import Vision
 
+/// Capture the whole authorized surface. Only an explicit preference reduces its dimensions or colors.
+package struct CaptureOptions: Equatable, Codable, Sendable {
+    package enum Scale: Int, CaseIterable, Codable, Sendable {
+        case full = 100
+        case threeQuarters = 75
+        case half = 50
+        case quarter = 25
+    }
+
+    package var scale: Scale = .full
+    package var grayscale = false
+    package init() {}
+
+    func size(for pixels: CGSize) -> CGSize {
+        let fraction = CGFloat(scale.rawValue) / 100
+        return CGSize(
+            width: max(1, (pixels.width * fraction).rounded()),
+            height: max(1, (pixels.height * fraction).rounded()))
+    }
+
+    func encode(_ original: CGImage) throws -> Data {
+        var image = original
+        if grayscale {
+            guard
+                let bitmap = CGContext(
+                    data: nil, width: original.width, height: original.height, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { throw CaptureProblem.failed }
+            bitmap.draw(original, in: CGRect(x: 0, y: 0, width: original.width, height: original.height))
+            guard let gray = bitmap.makeImage() else { throw CaptureProblem.failed }
+            image = gray
+        }
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)
+        else { throw CaptureProblem.failed }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw CaptureProblem.failed }
+        return bytes as Data
+    }
+}
+
 /// Compare to the last accepted frame, not the last sample. Tiny changes can accumulate.
 struct FrameFilter {
     private var previous: [UInt8] = []
@@ -11,6 +52,8 @@ struct FrameFilter {
     private var recentRegions = [Set<Int>]()
     private var stillFrames = 0
     private(set) var recurringMotion = false
+    /// Normalized window coordinates, top left, like Accessibility.
+    private(set) var changedBounds: CGRect?
     // Vision uses normalized bottom-left coordinates. A nil region list invalidates the entire frame.
     private(set) var changedAreas: [CGRect]?
     private(set) var movingAreas: [CGRect] = []
@@ -41,20 +84,46 @@ struct FrameFilter {
         var top = h
         var bottom = -1
         var hasDetail = false
-        for offset in stride(from: 0, to: pixels.count, by: 4) {
-            for channel in 0..<3 {
-                let pixel = Int(pixels[offset + channel])
-                if !hasDetail && abs(pixel - Int(pixels[channel])) > 15 { hasDetail = true }
-                if sameSize && abs(pixel - Int(previous[offset + channel])) > 16 {
-                    let x = (offset / 4) % w
-                    let y = (offset / 4) / w
+        // Most frames change just a few rows. Skip identical scanlines before per-pixel comparison.
+        let identical =
+            sameSize
+            && previous.withUnsafeBytes {
+                memcmp($0.baseAddress!, pixels.baseAddress!, pixels.count) == 0
+            }
+        if identical { hasDetail = true }
+        for y in 0..<(identical ? 0 : h) {
+            let row = y * w * 4
+            if !hasDetail {
+                for offset in stride(from: row, to: row + w * 4, by: 4) {
+                    if abs(Int(pixels[offset]) - Int(pixels[0])) > 15
+                        || abs(Int(pixels[offset + 1]) - Int(pixels[1])) > 15
+                        || abs(Int(pixels[offset + 2]) - Int(pixels[2])) > 15
+                    {
+                        hasDetail = true
+                        break
+                    }
+                }
+            }
+            if !sameSize || count > regionLimit {
+                if hasDetail { break }
+                continue
+            }
+            let equal = previous.withUnsafeBytes { old in
+                memcmp(old.baseAddress! + row, pixels.baseAddress! + row, 4 * w) == 0
+            }
+            if equal { continue }
+            for x in 0..<w {
+                let offset = row + x * 4
+                if abs(Int(pixels[offset]) - Int(previous[offset])) > 16
+                    || abs(Int(pixels[offset + 1]) - Int(previous[offset + 1])) > 16
+                    || abs(Int(pixels[offset + 2]) - Int(previous[offset + 2])) > 16
+                {
                     count += 1
-                    if count <= regionLimit { regions.insert((y / 12) * 40 + x / 12) }
+                    regions.insert((y / 12) * 40 + x / 12)
                     left = min(left, x)
                     right = max(right, x)
                     top = min(top, y)
                     bottom = max(bottom, y)
-                    break
                 }
             }
         }
@@ -62,6 +131,7 @@ struct FrameFilter {
         // Learn recurring regions even when other content changes in the same frame.
         // Never merge a large redraw, and forget locations after a change of scene.
         recurringMotion = false
+        changedBounds = nil
         changedAreas = []
         if !sameSize {
             stillFrames = 0
@@ -90,6 +160,9 @@ struct FrameFilter {
             if right - left <= 1 && bottom - top < 24 { return false }
         }
         if sameSize && count <= regionLimit {
+            changedBounds = CGRect(
+                x: CGFloat(left) / CGFloat(w), y: CGFloat(top) / CGFloat(h),
+                width: CGFloat(right - left + 1) / CGFloat(w), height: CGFloat(bottom - top + 1) / CGFloat(h))
             func box(_ area: Int) -> CGRect {
                 let x = CGFloat(area % 40 * 12) / CGFloat(w)
                 let y = 1 - CGFloat((area / 40 + 1) * 12) / CGFloat(h)
@@ -156,6 +229,7 @@ actor OCRPreparation {
     private var complete = false
 
     func finish() { complete = true }
+    var isReady: Bool { complete }
 
     func ready() async throws -> Bool {
         while !complete && ContinuousClock.now < deadline {
@@ -195,6 +269,11 @@ package enum VisionReader {
     package static func prepare() {
         _ = preparation
         _ = prime
+    }
+
+    static func recognizerReady() async -> Bool {
+        prepare()
+        return await preparation.isReady
     }
 
     static func prepared() async throws -> Bool {

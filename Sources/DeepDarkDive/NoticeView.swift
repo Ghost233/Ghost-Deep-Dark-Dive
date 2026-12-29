@@ -35,6 +35,19 @@ struct StatusIndicator: View {
     }
 }
 
+struct PendingLine: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "ellipsis.bubble").foregroundStyle(Color.dive).accessibilityHidden(true)
+            Text(label).lineLimit(1).truncationMode(.middle)
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct WarningText: View {
     let bodyText: String
 
@@ -58,14 +71,14 @@ struct WarningText: View {
 struct RequestReadout: View {
     let desk: Desk
     var compact = false
-    private var exchange: HTTPActivity? { desk.monitor.http }
+    private var exchange: HTTPActivity? { desk.opening ? desk.planningHTTP : desk.monitor.http }
     private var color: Color {
         if exchange?.phase == .failed { return .orange }
         return exchange?.running == true ? .dive : .secondary
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 3 : 6) {
             HStack(spacing: 7) {
                 Image(systemName: "waveform.path.ecg").foregroundStyle(color)
                 Text(exchange?.model ?? desk.model).font(.callout.weight(.semibold))
@@ -87,7 +100,9 @@ struct RequestReadout: View {
                 } else if let code = exchange?.code {
                     Text("HTTP \(String(code))").foregroundStyle(.secondary)
                 }
-                Text(exchange?.phase.rawValue ?? "空闲").foregroundStyle(color).fontWeight(.medium)
+                Text(exchange?.phase.rawValue ?? (desk.pendingStatus == nil ? "空闲" : "等待响应")).foregroundStyle(
+                    color
+                ).fontWeight(.medium)
             }.lineLimit(1).font(.caption)
             if !compact, let exchange {
                 HStack(spacing: 0) {
@@ -111,14 +126,40 @@ struct RequestReadout: View {
                 let activeHint = desk.mode.acts ? "Esc 暂停 · 连按两次 Esc 强制终止" : "当前没有请求 · 继续观察新进展"
                 Text(desk.monitor.active ? activeHint : "当前没有请求").font(.callout).foregroundStyle(.secondary)
             }
+            if let reply = desk.monitor.lastAnswer {
+                HStack(spacing: 6) {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let seconds = max(0, Int(ProcessInfo.processInfo.systemUptime - reply.at))
+                        Text(seconds < 60 ? "上次回答 \(seconds) 秒前" : "上次回答 \(seconds / 60) 分前")
+                    }
+                    Spacer(minLength: 0)
+                    Text("Prefill \(time(reply.prefill))")
+                    Text("Decode \(time(reply.decode))")
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.82)
+                .help("上次已显示回答的主脑耗时。Prefill 为处理输入，Decode 为生成输出。— 表示接口未返回。")
+            } else if let status = desk.monitor.firstAnswerStatus {
+                Text(status).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.82)
+            }
         }.padding(.horizontal, 14).frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: compact ? 27 : 60)
+            .frame(
+                height: (compact ? 27 : 60)
+                    + (desk.monitor.lastAnswer == nil && desk.monitor.firstAnswerStatus == nil ? 0 : 18))
+    }
+
+    private func time(_ seconds: TimeInterval?) -> String {
+        guard let seconds else { return "—" }
+        return seconds < 1 ? String(format: "%.0fms", seconds * 1000) : String(format: "%.2fs", seconds)
     }
 }
 
 /// Persistent, non-activating presentation of the same monitor used by the focus panel.
 struct LiveView: View {
-    let desk: Desk
+    @Bindable var desk: Desk
+    @State private var editing = false
+    @FocusState private var typing: Bool
     private var current: Notice? { desk.monitor.draft ?? desk.monitor.lastNotice }
     private let corners = RoundedRectangle(cornerRadius: 17, style: .continuous)
 
@@ -126,6 +167,47 @@ struct LiveView: View {
         GeometryReader { bounds in
             panel(compact: bounds.size.height < 204)
         }
+        .onChange(of: typing) { if !typing { finishEditing() } }
+        .onChange(of: desk.monitor.active) { finishEditing() }
+        .onChange(of: desk.mode) { finishEditing() }
+    }
+
+    private func beginEditing() {
+        guard !desk.mode.acts, !desk.opening, !desk.showsWelcome else {
+            desk.openTask()
+            return
+        }
+        desk.editLive(true)
+        editing = true
+    }
+
+    private func finishEditing() {
+        guard editing else { return }
+        editing = false
+        typing = false
+        desk.editLive(false)
+    }
+
+    private var editor: some View {
+        let running = desk.monitor.active
+        let canSend = running ? desk.canFollowUp : desk.ready && !desk.checking
+        func send() {
+            guard canSend, !desk.mode.acts, !desk.opening else { return }
+            finishEditing()
+            if running { desk.sendFollowUp() } else { desk.start() }
+        }
+        return HStack(spacing: 6) {
+            TextField(
+                running ? "补充要求或追问…" : "输入观察要求…",
+                text: running ? $desk.followUp : $desk.prompt
+            )
+            .textFieldStyle(.plain).focused($typing)
+            .onAppear { typing = true }.onSubmit(send)
+            .onExitCommand(perform: finishEditing)
+            IconButton("arrow.up.circle.fill", running ? "发送追问" : "开始观察", action: send)
+                .disabled(!canSend)
+            IconButton("chevron.down", "收起并保留草稿", action: finishEditing)
+        }.padding(.horizontal, 12).frame(height: 35)
     }
 
     private func panel(compact: Bool) -> some View {
@@ -147,11 +229,13 @@ struct LiveView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 7) {
-                    if desk.opening {
+                    if let request = desk.monitor.confirmation {
+                        Text(verbatim: request).foregroundStyle(.primary)
+                    } else if !desk.candidates.isEmpty {
                         Text(desk.openingText)
-                        if !desk.candidates.isEmpty {
-                            Button("选择应用", action: desk.reveal)
-                        }
+                        Button("选择应用", action: desk.reveal)
+                    } else if !desk.issue.isEmpty && !desk.monitor.active {
+                        Text(desk.issue).foregroundStyle(.orange)
                     } else if let detail = desk.monitor.waitingDetail {
                         Text(detail).foregroundStyle(.secondary)
                     } else if let current {
@@ -169,7 +253,7 @@ struct LiveView: View {
                         if let review = current.review { ReviewLabel(review: review) }
                     } else if let status = desk.monitor.catchUpStatus {
                         Text(status.detail).foregroundStyle(.secondary)
-                    } else if desk.monitor.active {
+                    } else if desk.monitor.active, desk.pendingStatus == nil {
                         Text(
                             desk.monitor.sample == nil
                                 ? "正在读取当前内容…"
@@ -178,17 +262,36 @@ struct LiveView: View {
                         )
                         .foregroundStyle(.secondary)
                     } else if let previous = desk.monitor.session.messages.last {
-                        Text("暂停前的反馈").font(.caption).foregroundStyle(.secondary)
+                        if !desk.opening && !desk.monitor.active {
+                            Text("暂停前的反馈").font(.caption).foregroundStyle(.secondary)
+                        }
                         Text(verbatim: previous.text).font(.system(size: 15, weight: .medium)).lineSpacing(3)
-                    } else {
-                        Text("切换到专注模式，输入指令后开始。").foregroundStyle(.secondary)
+                    } else if desk.pendingStatus == nil {
+                        if desk.mode.acts || desk.showsWelcome {
+                            Button("打开任务面板", action: desk.openTask).buttonStyle(.link)
+                        } else if !editing {
+                            Button(action: beginEditing) {
+                                Label(desk.prompt.isEmpty ? "输入或粘贴观察要求…" : desk.prompt, systemImage: "pencil")
+                                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }.fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 15).padding(
                         .vertical, compact ? 5 : 8)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .id(current?.id ?? desk.monitor.session.messages.last?.id)
-            if desk.showsModel && showModelControl {
+                .id(
+                    desk.monitor.confirmation
+                        ?? (current?.id ?? desk.monitor.session.messages.last?.id)?.uuidString)
+            if desk.monitor.confirmation != nil {
+                ActionConfirmation(monitor: desk.monitor, message: nil)
+            } else if let label = desk.pendingStatus {
+                PendingLine(label: label).padding(.horizontal, 14).padding(.vertical, compact ? 2 : 5)
+            }
+            if editing {
+                Divider()
+                editor
+            } else if desk.showsModel && showModelControl && desk.monitor.confirmation == nil {
                 Divider()
                 RequestReadout(desk: desk, compact: compact)
             }
@@ -199,7 +302,11 @@ struct LiveView: View {
                         .monospacedDigit()
                     Text("·")
                 }
-                Text(desk.mode.acts ? desk.mode.rawValue + "（实验性）" : desk.mode.rawValue).lineLimit(1)
+                if current?.separateSampleLabel == true {
+                    Text("取样回顾").lineLimit(1)
+                } else {
+                    Text(desk.mode.acts ? desk.mode.rawValue + "（实验性）" : desk.mode.rawValue).lineLimit(1)
+                }
                 Spacer()
                 if showModelControl {
                     IconButton("waveform.path.ecg", desk.showsModel ? "收起模型状态" : "展开模型状态") {
@@ -207,7 +314,9 @@ struct LiveView: View {
                     }
                 }
                 if desk.monitor.active {
-                    if !desk.mode.acts { IconButton("text.bubble", "补充要求或追问", action: desk.openTask) }
+                    if !desk.mode.acts && !desk.opening && !editing {
+                        IconButton("text.bubble", "补充要求或追问", action: beginEditing)
+                    }
                     IconButton("pause.fill", desk.mode.acts ? "暂停操作，连按两次 Esc 强制终止" : "暂停") {
                         desk.monitor.pause()
                     }

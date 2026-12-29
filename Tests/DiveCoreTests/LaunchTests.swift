@@ -115,6 +115,39 @@ struct LaunchTests {
         #expect(desk.permissionHint == nil)
     }
 
+    @Test("启动和追问时留在原页，主脑思考中不生成卡片或回看记录")
+    func thinkingInPlace() async throws {
+        struct Source: SampleSource {
+            func sample() async -> Sample {
+                Sample(
+                    observation: WindowSnapshot("现有信息", at: ProcessInfo.processInfo.systemUptime),
+                    window: "示例", readTime: 0)
+            }
+            func stop() async {}
+        }
+        let desk = Desk()
+        desk.prompt = "核对当前画面"
+        desk.start()
+        #expect(desk.pendingStatus == "主脑思考中" && !desk.showRunningTask)
+        desk.cancelOpening()
+        #expect(desk.pendingStatus == nil && desk.prompt == "核对当前画面")
+        var cards = [Notice]()
+        desk.monitor.show = { cards.append($0) }
+        desk.monitor.start(Mission(desk.prompt, feedback: .interval(1)), source: Source()) { _, _ in
+            try await Task.sleep(for: .milliseconds(1400))
+            return Inference(text: "已读到现有信息", firstToken: nil, total: 1.4)
+        }
+        defer { desk.stop() }
+        try await waitForMonitor { desk.pendingStatus != nil }
+        #expect(!desk.showRunningTask && cards.isEmpty && desk.monitor.turns.isEmpty)
+        try await waitForMonitor { desk.monitor.session.messages.count == 1 }
+        #expect(desk.pendingStatus == nil && desk.showRunningTask)
+        desk.followUp = "再核对一下"
+        desk.sendFollowUp()
+        #expect(desk.pendingStatus == "主脑思考中" && desk.showRunningTask)
+        #expect(cards.count == 1 && desk.monitor.session.messages.last?.text == "已读到现有信息")
+    }
+
     @Test("输入中的语序、称呼、否定和引号不会在发给主脑前改动已选模式或推测下一步")
     func unchangedUntilStart() {
         let desk = Desk()

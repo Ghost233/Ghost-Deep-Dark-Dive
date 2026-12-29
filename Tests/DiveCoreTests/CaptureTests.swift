@@ -1,11 +1,54 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 
 @testable import DiveMac
 
 @Suite("窗口隔离与采集")
 struct CaptureTests {
+    @Test("仅合并新增系统控件范围内的重绘，标题之外或正文变化仍处理")
+    func captureChrome() {
+        var before = AXReading()
+        before.lines = ["StaticText 内容"]
+        var after = before
+        let bounds = CGRect(x: 0.01, y: 0.01, width: 0.09, height: 0.05)
+        after.titleMenu = bounds
+        #expect(after.onlyAddedTitleMenu(bounds, from: before))
+        #expect(!after.onlyAddedTitleMenu(bounds.offsetBy(dx: 0.2, dy: 0), from: before))
+        #expect(!after.onlyAddedTitleMenu(bounds, from: after))
+        after.lines.append("StaticText 新内容")
+        #expect(!after.onlyAddedTitleMenu(bounds, from: before))
+    }
+
+    @Test("默认保留全幅原色，缩小和灰度分别可选")
+    func captureFidelity() throws {
+        let options = CaptureOptions()
+        let native = CGSize(width: 3024, height: 1964)
+        #expect(options.size(for: native) == native)
+        #expect(!options.grayscale)
+        var smaller = options
+        smaller.scale = .half
+        #expect(smaller.size(for: native) == CGSize(width: 1512, height: 982))
+        let context = try #require(
+            CGContext(
+                data: nil, width: 20, height: 10, bitsPerComponent: 8,
+                bytesPerRow: 80, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0, green: 0.5, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        let color = try #require(context.makeImage())
+        for gray in [false, true] {
+            var choice = options
+            choice.grayscale = gray
+            let data = try choice.encode(color)
+            let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+            let frame = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(frame.width == 20 && frame.height == 10)
+            #expect(frame.colorSpace?.model == (gray ? .monochrome : .rgb))
+        }
+    }
+
     @Test("保留正常尺寸和未知尺寸的列表行，排除被裁到细线的行并说明范围")
     func thinRows() {
         var info = AXReading()

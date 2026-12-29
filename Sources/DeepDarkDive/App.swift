@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--permission-status") {
             print(
                 "屏幕录制", Permissions.screen, "辅助功能", Permissions.accessibility,
-                "输入监控", Permissions.inputMonitoring, "方向键投递", Permissions.keyboard)
+                "输入监控", Permissions.inputMonitoring, "键鼠投递", Permissions.keyboard)
             exit(0)
         }
         #if DEBUG
@@ -77,13 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         live.mount(LiveView(desk: desk))
         desk.hide = { [weak self] in self?.collapse() }
         desk.showLive = { [weak self] in self?.showLive() }
+        desk.editLive = { [weak self] enabled in self?.live.editLive(enabled) }
         desk.resetPosition = { [weak self] in self?.resetPosition() }
         desk.reveal = { [weak self] in self?.open() }
         desk.quit = { NSApp.terminate(nil) }
-        desk.didStart = { [weak self] in
-            guard let self, !self.command.isVisible else { return }
-            self.showLive()
-        }
         NotificationCenter.default.addObserver(
             self, selector: #selector(changed), name: windowContentChanged, object: nil)
         NotificationCenter.default.addObserver(
@@ -167,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let display = desk.monitor.show
         desk.monitor.show = { [weak self] notice in
             display(notice)
-            guard let self, notice.kind != .streaming, notice.kind != .analyzing else { return }
+            guard let self, notice.kind != .streaming else { return }
             let result = self.desk.monitor.turns.last
             print(
                 "首次反馈", notice.kind, "卡片可见", self.live.isVisible,
@@ -177,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fflush(nil)
             self.desk.monitor.show = display
         }
+        showLive()
         desk.start()
         await desk.waitForStart()
         guard desk.monitor.active else {
@@ -514,14 +512,14 @@ extension AppDelegate {
         let display = desk.monitor.show
         let monitor = desk.monitor
         var cards = 0
-        var summaries = 0
+        var answers = 0
         var hidden = 0
         var wrong = false
         var streams = Set<UUID>()
         var firstComplete: TimeInterval?
         monitor.onTurn = { turn in
             print(
-                "turn", turn.number, turn.outcome.rawValue, "silent-token", turn.answer.hasPrefix("@silent"),
+                "turn", turn.number, turn.outcome.rawValue, "historical", turn.retrospective,
                 "script-checks", turn.scriptChecks.count, "fast", turn.screen?.rawValue ?? "-",
                 "final", turn.review?.rawValue ?? "-", "protocol-error", !turn.errors.isEmpty)
         }
@@ -541,33 +539,26 @@ extension AppDelegate {
                 return
             }
             let current = monitor.sample?.observation
-            let input = current?.text ?? ""
             let unavailable = current?.localStatus != nil
-            let taskTerms = ["执行中", "运行中", "正在", "等待", "完成", "阻塞", "失败", "进行中", "处理中", "暂停", "待确认"]
-            let evidence = taskTerms.filter { input.contains($0) }
-            let claims = taskTerms.filter { notice.body.contains($0) }
-            let caution = ["未显示", "看不到", "不明确", "未见", "无法", "不确定", "不清", "未提供", "看不", "不可见", "不详", "缺少"].contains {
-                notice.body.contains($0)
+            let answered = monitor.lastAnswer?.id == notice.id && !unavailable
+            if answered {
+                answers += 1
+                if firstComplete == nil { firstComplete = ProcessInfo.processInfo.systemUptime }
             }
-            let hasSelf = input.contains("Deep Dark Dive") && input.contains("最近反馈")
-            if notice.kind == .summary && !unavailable { summaries += 1 }
             if unavailable { hidden += 1 }
             if !ok || notice.kind == .problem { wrong = true }
             if notice.kind == .problem, let turn = monitor.turns.last {
                 let layer = [DecisionLayer.script, .screen, .review].first { notice.body.hasPrefix($0.rawValue) }
                 print("problem", turn.outcome.rawValue, "layer", layer?.rawValue ?? "-")
             }
-            if notice.kind != .analyzing && (notice.kind != .waiting || unavailable) {
-                cards += 1
-                if firstComplete == nil { firstComplete = ProcessInfo.processInfo.systemUptime }
-            }
+            if notice.kind != .waiting || unavailable { cards += 1 }
             print(
                 String(format: "+%.2fs", ProcessInfo.processInfo.systemUptime - began), notice.kind, "layout", ok,
-                "local-status", unavailable, "chars", input.count, "summary-length", notice.body.count,
-                "images", current?.images.count ?? 0, "self", hasSelf, "status-in", evidence, "status-out", claims,
-                "caution", caution, "model-calls", monitor.callsPerMinute,
+                "local-status", unavailable, "chars", current?.text.count ?? 0, "summary-length",
+                notice.body.count,
+                "images", current?.images.count ?? 0, "answered", answered, "model-calls", monitor.callsPerMinute,
                 "review-calls", monitor.reviewCallsPerMinute, "review", notice.review?.rawValue ?? "-")
-            if notice.kind == .summary || notice.kind == .event {
+            if answered {
                 if let capture = notice.captureTime, monitor.turns.last?.id == notice.id,
                     let http = monitor.http, http.layer == nil, let first = http.firstText
                 {
@@ -589,24 +580,27 @@ extension AppDelegate {
                     monitor.reviewDuration ?? -1)
             }
         }
+        showLive()
         desk.start()
         await desk.waitForStart()
         guard monitor.active else {
             print("未启动", desk.canReadAX, desk.canReadPixels)
             exit(2)
         }
+        if let mission = monitor.session.mission {
+            print("feedback", mission.feedback, "attention", mission.attention.map(\.rawValue).sorted())
+            fflush(nil)
+        }
         Task {
             for _ in 0..<175 {
                 try? await Task.sleep(for: .milliseconds(500))
                 if !monitor.active { break }
-                if let firstComplete, ProcessInfo.processInfo.systemUptime - firstComplete >= 4,
-                    monitor.session.status == .observing || summaries > 1
-                {
+                if let firstComplete, ProcessInfo.processInfo.systemUptime - firstComplete >= 4 {
                     break
                 }
             }
-            let pass = monitor.active && !wrong && cards > 0 && (summaries > 0 || hidden > 0)
-            print("cards", cards, "summaries", summaries, "hidden", hidden, "layout-or-service-error", wrong)
+            let pass = monitor.active && !wrong && answers > 0
+            print("cards", cards, "answers", answers, "hidden", hidden, "layout-or-service-error", wrong)
             self.desk.stop()
             exit(pass ? 0 : 1)
         }

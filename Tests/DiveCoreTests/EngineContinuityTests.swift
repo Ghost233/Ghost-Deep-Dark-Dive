@@ -317,7 +317,7 @@ extension EngineContinuityTests {
 
     @Test(
         "连续刷新时，回顾与当前卡片分开，过时的完成声明不再占用后续检查",
-        arguments: ["ordinary", "lateMain", "lateScreen"])
+        arguments: ["ordinary", "lateMain", "lateScreen", "lateReview"])
     @MainActor func pressureDuringCheck(_ mode: String) async throws {
         let monitor = Monitor()
         let source = Input()
@@ -333,7 +333,7 @@ extension EngineContinuityTests {
             },
             review: { input in
                 #expect(input.evidence.contains("截至取样") && !input.evidence.contains("末态"))
-                if mode == "ordinary" { for await _ in judge.stream { break } }
+                if mode == "ordinary" || mode == "lateReview" { for await _ in judge.stream { break } }
                 return .supported
             },
             infer: { job, update in
@@ -369,7 +369,7 @@ extension EngineContinuityTests {
         try await change("校准")
         let stamp = try #require(monitor.sample?.observation.capturedAt)
         finish.continuation.yield()
-        let before = mode == "ordinary" ? 6 : mode == "lateMain" ? 4 : 5
+        let before = mode == "lateMain" ? 4 : mode == "lateScreen" ? 5 : 6
         try await waitForMonitor { monitor.callsPerMinute == before && monitor.catchUpStatus?.label == "取样回顾" }
         #expect(shown.map(\.body) == ["基线"] && monitor.session.partial.isEmpty)
         try await change("末态")
@@ -377,7 +377,11 @@ extension EngineContinuityTests {
         judge.continuation.yield()
         try await waitForMonitor { monitor.turns.count >= 5 }
         if mode != "ordinary" {
-            #expect(monitor.turns[3].review == nil && monitor.turns[3].outcome == .discarded)
+            let old = monitor.turns[3]
+            let stage: TurnRecord.Stage = mode == "lateMain" ? .proposal : mode == "lateScreen" ? .screen : .review
+            #expect(old.review == (mode == "lateReview" ? .supported : nil))
+            #expect(old.outcome == .discarded && old.stage == stage)
+            #expect(old.reason?.contains("最新") == true)
             #expect(monitor.callsPerMinute == before + 1)
             #expect(shown.map(\.body) == ["基线", "进入末态"])
             return

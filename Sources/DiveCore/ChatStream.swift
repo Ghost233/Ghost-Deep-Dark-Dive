@@ -5,7 +5,12 @@ import Foundation
 struct ChatStream {
     private(set) var text = ""
     private(set) var done = false
-    private(set) var computeDuration: TimeInterval?
+    private(set) var prefillDuration: TimeInterval?
+    private(set) var decodeDuration: TimeInterval?
+    var computeDuration: TimeInterval? {
+        guard let prefillDuration, let decodeDuration else { return nil }
+        return prefillDuration + decodeDuration
+    }
     private(set) var reasoningTokens: Int?
     private(set) var phase = HTTPActivity.Phase.headers
     private var reason: String?
@@ -28,10 +33,15 @@ struct ChatStream {
         guard !done, let json = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? Object,
             let choices = json["choices"] as? [Object], choices.count <= 1
         else { throw ModelError.invalidReply }
-        if let timings = json["timings"] as? Object, let prompt = timings["prompt_ms"] as? Double,
-            let decode = timings["predicted_ms"] as? Double, prompt >= 0, decode >= 0
-        {
-            computeDuration = (prompt + decode) / 1000
+        if let timings = json["timings"] as? Object {
+            func seconds(_ key: String) -> TimeInterval? {
+                guard let n = timings[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                    n.doubleValue.isFinite, n.doubleValue >= 0
+                else { return nil }
+                return n.doubleValue / 1000
+            }
+            prefillDuration = seconds("prompt_ms") ?? prefillDuration
+            decodeDuration = seconds("predicted_ms") ?? decodeDuration
         }
         if let usage = json["usage"] as? Object, let details = usage["completion_tokens_details"] as? Object,
             let tokens = details["reasoning_tokens"] as? Int, tokens >= 0

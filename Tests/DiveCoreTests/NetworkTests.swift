@@ -12,11 +12,29 @@ private final class LocalHTTP {
     var connections: [NWConnection] = []
     var requests = 0
     var paths: [String] = []
+    var packets: [String] = []
 
     init() throws {
         let options = NWParameters.tcp
         options.requiredInterfaceType = .loopback
         listener = try NWListener(using: options)
+    }
+
+    // URLSession may send the headers before the POST body, even on loopback.
+    private nonisolated static func receive(
+        _ connection: NWConnection, bytes: Data = Data(), done: @escaping @Sendable (Data?) -> Void
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, end, error in
+            guard let data, error == nil, !end else { return done(nil) }
+            let packet = bytes + data
+            let split = packet.range(of: Data("\r\n\r\n".utf8))
+            if let split {
+                let header = String(decoding: packet[..<split.lowerBound], as: UTF8.self)
+                let length = header.firstMatch(of: /(?i:content-length):\s*([0-9]+)/).flatMap { Int($0.1) } ?? 0
+                if packet.count >= split.upperBound + length { return done(packet) }
+            }
+            receive(connection, bytes: packet, done: done)
+        }
     }
 
     func start(reply: String, second: String? = nil) async throws -> ModelClient {
@@ -25,13 +43,14 @@ private final class LocalHTTP {
                 guard let self else { return }
                 self.connections.append(connection)
                 connection.start(queue: .main)
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                Self.receive(connection) { data in
                     Task { @MainActor in
                         self.requests += 1
                         if let data,
                             let path = String(decoding: data, as: UTF8.self).split(separator: "\r\n").first
                         {
                             self.paths.append(String(path))
+                            self.packets.append(String(decoding: data, as: UTF8.self))
                         }
                         let response = self.requests == 2 ? second ?? reply : reply
                         connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
@@ -60,6 +79,71 @@ private final class LocalHTTP {
 @MainActor
 @Suite("本地网络边界")
 struct NetworkTests {
+    @Test("工具回合可读回列表结果，越权操作或一次提出多步时不派发")
+    func agentLoop() async throws {
+        func response(_ calls: [String]) -> String {
+            let body =
+                #"{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[\#(calls.joined(separator: ","))]},"finish_reason":"tool_calls"}]}"#
+            return
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                + body
+        }
+        let list = #"{"id":"a","type":"function","function":{"name":"list_elements","arguments":"{}"}}"#
+        let select =
+            #"{"id":"b","type":"function","function":{"name":"select_row","arguments":"{\"id\":\"x2\"}"}}"#
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let client = try await server.start(reply: response([list]), second: response([select]))
+        var calls = [String]()
+        do {
+            try await MacAgent.run(client: client, instruction: "核对展品", input: "展厅", tools: [.list, .select]) {
+                call in
+                calls.append(call.tool.rawValue)
+                if call.tool == .select {
+                    #expect(call.value == "x2")
+                    throw ActionError.changed
+                }
+                return "x2 西厅"
+            }
+            Issue.record("窗口变更时必须停止")
+        } catch let error as ActionError {
+            #expect(error == .changed)
+        }
+        #expect(calls == ["list_elements", "select_row"])
+        #expect(server.requests == 2)
+        let blocked = try LocalHTTP()
+        defer { blocked.stop() }
+        let invalid = try await blocked.start(reply: response([select, list]))
+        await #expect(throws: ModelError.invalidTool) {
+            try await MacAgent.run(client: invalid, instruction: "核对展品", input: "展厅", tools: [.list, .select]) {
+                _ in
+                Issue.record("多步请求不可执行")
+                return ""
+            }
+        }
+        #expect(blocked.requests == 1)
+
+        let separated = try LocalHTTP()
+        defer { separated.stop() }
+        let report =
+            #"{"id":"c","type":"function","function":{"name":"summarize_rows","arguments":"{\"rows\":[{\"id\":\"x2\",\"summary\":\"介绍\"}]}"}}"#
+        let local = try await separated.start(reply: response([select]), second: response([report]))
+        var stage = MacAgent.Stage.select("x2")
+        try await MacAgent.run(
+            client: local, instruction: "测试", input: "initial", tools: [.choose, .select, .summarize],
+            candidates: ["x2"], stage: { stage },
+            invoke: { call in
+                if call.tool == .select { stage = .report("untrusted-body") }
+                return "previous-result"
+            })
+        let first = try #require(separated.packets.first)
+        let final = try #require(separated.packets.last)
+        #expect(first.contains("select_row") && !first.contains("untrusted-body"))
+        #expect(first.contains(#""enum":["x2"]"#))
+        #expect(final.contains("untrusted-body") && final.contains("summarize_rows"))
+        #expect(!final.contains("select_row") && !final.contains("previous-result"))
+    }
+
     @Test("只根据对话 POST 和 SSE 记录请求阶段、首字和终点，不请求模型目录或获取推理正文")
     func httpActivity() async throws {
         let server = try LocalHTTP()
@@ -549,6 +633,43 @@ extension NetworkTests {
         #expect(answer.text == "开放中,营业中" && answer.original == raw && server.requests == 1)
     }
 
+    @Test("取样事实与推断分开传递，原始回答保持完整，不拆有条件的句子")
+    func separateSampledFacts() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let raw = #"{"facts":["入口温度 23°C","传感器已完成校准","支路测试失败"],"assessment":"需要用户介入。"}"#
+        let client = try await server.start(reply: eventStream(raw))
+        let prompt = Prompt(system: "只读", input: "温度", format: .sampledReply)
+        let output = try await client.run(prompt)
+        #expect(output.original == raw && output.text.hasPrefix("@check\n"))
+        #expect(output.sampledFacts == "入口温度 23°C")
+        #expect(server.packets.first?.contains("sampled_observation") == true)
+        #expect(throws: ModelError.self) {
+            try Prompt.SampledReply.decode(#"{"facts":["@event x"],"assessment":""}"#)
+        }
+    }
+
+    @Test("手选持续输出仅采纳能追溯到原指令的限制，自动规划继续使用原协议")
+    func manualPlanEvidence() async throws {
+        let source = try LocalHTTP()
+        defer { source.stop() }
+        let client = try await source.start(
+            reply: eventStream(
+                #"{"listOverview":false,"idle":0,"requirements":[{"kind":"numberOnly","quote":"只要数字"},{"kind":"currentOnly","quote":""},{"kind":"clock","quote":"关注计时"}]}"#
+            ),
+            second: eventStream(
+                #"{"listOverview":false,"idle":0,"requirements":[{"kind":"currentOnly","quote":"仅看此刻"}]}"#))
+        let text = "持续观察，关注计时"
+        let first = try await client.plan(text, applications: nil, control: false, manualContinuous: true)
+        let watch = first.mission(text, override: .continuous)
+        #expect(watch.instruction == text && watch.attention == [.clock] && watch.allowsRetrospective)
+        let last = try await client.plan("仅看此刻", applications: nil, control: false, manualContinuous: true)
+        #expect(!last.mission("仅看此刻", override: .continuous).allowsRetrospective)
+        #expect(source.requests == 2 && source.packets[0].contains("requirements"))
+        let auto = TaskPlan.preferencesPrompt(text, control: false)
+        #expect(auto.format == .taskPlan(nil) && !auto.system.contains("requirements"))
+    }
+
     @Test("模型理解完整原句，操作需要两次判断一致，用户指定反馈优先")
     func originalRequest() async throws {
         let goal = "  先别操作，我需要你帮忙核对\n  我那本绘图册的情况  "
@@ -560,12 +681,31 @@ extension NetworkTests {
         let client = try await server.start(
             reply: eventStream(#"{"apps":["绘图册"],"mode":"control"}"#),
             second: eventStream(
-                #"{"listOverview":false,"delivery":"interval","idle":0,"interval":35,"attention":[],"stopText":"","inputRequested":false}"#
+                #"{"listOverview":false,"delivery":"interval","idle":0,"interval":35,"attention":[],"stopText":"","interaction":"observe"}"#
             ))
         let plan = try await client.plan(goal, applications: names, control: true)
         #expect(plan.route.apps == ["绘图册"] && !plan.controls)
         #expect(plan.mission(goal).instruction == goal && plan.mission(goal).feedback == .interval(35))
+        let generated = try JSONDecoder().decode(
+            TaskPlan.Preferences.self,
+            from: Data(
+                #"{"listOverview":false,"delivery":"continuous","idle":0,"interval":0,"attention":[],"stopText":"小麦","stopQuote":"小麦","interaction":"control"}"#
+                    .utf8))
+        let guarded = TaskPlan(route: plan.route, preferences: generated)
+        #expect(guarded.mission("先输入小麦，然后点击核对").stopText.isEmpty)
         #expect(plan.mission(goal, override: .events).feedback == .events)
+
+        let second = try LocalHTTP()
+        defer { second.stop() }
+        let browse = try await second.start(
+            reply: eventStream(#"{"apps":["current"],"mode":"control"}"#),
+            second: eventStream(
+                #"{"listOverview":false,"delivery":"interval","interval":600,"intervalQuote":"每十分钟","idle":0,"attention":[],"stopText":"","interaction":"repeat"}"#
+            ))
+        let visit = "轮流打开各项的详情，重复检查"
+        let loop = try await browse.plan(visit, applications: nil, control: true)
+        #expect(loop.controls && loop.interaction == .repeatVisits)
+        #expect(loop.mission(visit).feedback == .continuous)
     }
 
     private func eventStream(_ raw: String) throws -> String {

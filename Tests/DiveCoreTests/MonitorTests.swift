@@ -23,6 +23,228 @@ private actor FixtureReader: SampleSource {
 @Suite("摘要卡片")
 @MainActor
 struct MonitorTests {
+    @Test(
+        "主脑、快筛、复核迟到时，已失效的回答不得进入浮窗和记忆",
+        arguments: [TurnRecord.Stage.model, .screen, .review], ["换窗", "改指令", "暂停", "停止"])
+    func retireWhileWaiting(_ stage: TurnRecord.Stage, _ change: String) async throws {
+        @MainActor final class Gate {
+            var pending: CheckedContinuation<Void, Never>?
+            func hold() async { await withCheckedContinuation { pending = $0 } }
+            func release() {
+                pending?.resume()
+                pending = nil
+            }
+        }
+        let gate = Gate()
+        let monitor = Monitor(keepTurnsAfterStop: true)
+        var delivered = [String]()
+        monitor.show = { delivered.append($0.body) }
+        let infer: Infer = { job, update in
+            if job.mission.instruction == "旧要求" {
+                if stage == .model { await gate.hold() }
+                await update("旧分片")
+                return Inference(text: "@check\n旧结果", firstToken: 0, total: 1)
+            }
+            return Inference(text: "新回答", firstToken: 0, total: 0)
+        }
+        monitor.start(
+            Mission("旧要求", feedback: .continuous), source: FixtureReader(), target: "甲", scriptEnabled: true,
+            screen: { _ in
+                if stage == .screen { await gate.hold() }
+                return .escalate
+            },
+            review: { _ in
+                if stage == .review { await gate.hold() }
+                return .supported
+            }, infer: infer)
+        defer {
+            gate.release()
+            monitor.stop()
+        }
+        try await waitForMonitor { gate.pending != nil }
+        let fresh = Mission("新要求", feedback: .continuous)
+        switch change {
+        case "换窗":
+            monitor.stop(reason: "已切换观察目标")
+            monitor.start(fresh, source: FixtureReader(), target: "乙", infer: infer)
+        case "改指令":
+            monitor.beginRevision()
+            monitor.revise(fresh)
+        case "暂停": monitor.pause()
+        default: monitor.stop()
+        }
+        let old = try #require(monitor.turns.first)
+        #expect(old.stage == stage && old.outcome == .discarded && old.reason != nil)
+        gate.release()
+        await monitor.finishCancelledRequest()
+        if monitor.active {
+            try await waitForMonitor { monitor.turns.count == 2 }
+            #expect(delivered == ["新回答"] && monitor.session.messages.map(\.text) == delivered)
+            #expect((monitor.turns.last?.sessionID == old.sessionID) == (change == "改指令"))
+        } else {
+            #expect(delivered.isEmpty && monitor.session.messages.isEmpty && monitor.lastNotice == nil)
+        }
+        #expect(monitor.draft == nil && !monitor.reviewing)
+    }
+
+    @Test("画面唤醒独立于轮询，推理时连续变化只接续最后一帧")
+    func liveFrameWakeup() async throws {
+        actor Board: SampleSource {
+            let signal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            nonisolated var updates: AsyncStream<Void>? { signal.stream }
+            var value = "A"
+            var requests = [String]()
+            var peak = 0
+            var active = 0
+            func redraw(_ value: String) {
+                self.value = value
+                signal.continuation.yield(())
+            }
+            func stop() { signal.continuation.finish() }
+            func sample() -> Sample {
+                Sample(
+                    observation: WindowSnapshot(value, at: ProcessInfo.processInfo.systemUptime),
+                    window: "W", readTime: 0, visualChanged: true)
+            }
+            func infer(_ value: String) async throws -> Inference {
+                active += 1
+                defer { active -= 1 }
+                peak = max(peak, active)
+                requests.append(value)
+                if value == "B" { try await Task.sleep(for: .milliseconds(170)) }
+                return Inference(text: value, firstToken: 0, total: 0)
+            }
+        }
+        let board = Board()
+        let monitor = Monitor()
+        monitor.start(Mission("实时读取", feedback: .continuous), source: board) { job, _ in
+            try await board.infer(job.observation.text)
+        }
+        defer { monitor.stop() }
+        try await waitForMonitor { monitor.lastNotice?.body == "A" }
+        let start = ContinuousClock.now
+        await board.redraw("B")
+        try await waitForMonitor { monitor.session.status == .analyzing }
+        await board.redraw("C")
+        await board.redraw("D")
+        try await waitForMonitor { monitor.lastNotice?.body == "D" }
+        #expect(ContinuousClock.now - start < .milliseconds(750))
+        #expect(await board.requests == ["A", "B", "D"])
+        #expect(await board.peak == 1)
+        let stale = monitor.turns[1]
+        #expect(stale.stage == .publish && stale.outcome == .discarded)
+        #expect(stale.sampleRevision == 2 && stale.finalRevision >= 3)
+        #expect(stale.reason?.contains("文字已更新") == true)
+        monitor.beginRevision()
+        await board.redraw("E")
+        await board.redraw("F")
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(monitor.active && monitor.lastNotice?.body == "D")
+        #expect(await board.requests == ["A", "B", "D"])
+        monitor.revise(Mission("实时读取\n再看一次", feedback: .continuous))
+        try await waitForMonitor { monitor.lastNotice?.body == "F" }
+        #expect(await board.requests == ["A", "B", "D", "F"])
+        monitor.pause()
+        await board.redraw("G")
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(monitor.sample == nil)
+    }
+
+    @Test("回顾中的介入建议过期时，只核对独立事实，原答只留回看", arguments: [false, true])
+    func mixedSnapshot(structured: Bool) async throws {
+        actor Board: SampleSource {
+            var frame: UInt8 = 1
+            let signal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            nonisolated var updates: AsyncStream<Void>? { signal.stream }
+            func set(_ number: UInt8) {
+                frame = number
+                signal.continuation.yield()
+            }
+            func sample() -> Sample {
+                let now = ProcessInfo.processInfo.systemUptime
+                let image = WindowSnapshot(
+                    "StaticText 温度 23°C\nStaticText 采样 \(frame)", at: now, source: "AX + 画面",
+                    jpeg: Data([frame]), hasTextEvidence: true, windowIDs: [8], displayedAt: now)
+                return Sample(observation: image, window: "W", readTime: 0, visualChanged: true)
+            }
+            func stop() {}
+        }
+        let board = Board()
+        let monitor = Monitor()
+        let gate = AsyncStream<Void>.makeStream()
+        let fact = structured ? "当时正在采样 3" : "温度 23°C"
+        let mixed = fact + "。需要用户介入。"
+        monitor.start(
+            Mission("关注仪表", feedback: .continuous), source: board, scriptEnabled: true,
+            screen: { input in
+                #expect(input.answer == fact)
+                return structured ? .clear : .escalate
+            },
+            review: { input in
+                #expect(input.answer == fact)
+                if structured {
+                    #expect(input.evidence.contains("采样 3") && !input.evidence.contains("采样 4"))
+                }
+                return .supported
+            },
+            infer: { job, _ in
+                for await _ in gate.stream { break }
+                return Inference(
+                    text: job.retrospective ? mixed : "需要用户介入。", firstToken: nil, total: 0,
+                    sampledFacts: job.retrospective && structured ? fact : nil)
+            })
+        defer {
+            gate.continuation.finish()
+            monitor.stop()
+        }
+        func redraw(_ value: UInt8) async throws {
+            await board.set(value)
+            try await waitForMonitor { monitor.sample?.observation.jpeg == Data([value]) }
+        }
+        try await waitForMonitor { monitor.callsPerMinute == 1 }
+        try await redraw(2)
+        try await redraw(3)
+        gate.continuation.yield()
+        try await waitForMonitor { monitor.catchUpStatus?.label == "取样回顾" }
+        #expect(monitor.firstAnswerStatus?.contains("画面已更新") == true)
+        try await redraw(4)
+        gate.continuation.yield()
+        try await waitForMonitor { monitor.turns.count == 2 }
+        let second = monitor.turns[1]
+        #expect(second.answer == mixed && second.script == "通过" && second.review == .supported)
+        #expect(monitor.turns.first?.stage == .proposal)
+        #expect(monitor.turns.first?.reason?.contains("最新依据") == true)
+        #expect(monitor.lastNotice?.body == "取样回顾 · " + fact)
+        #expect(monitor.lastAnswer?.id == second.id)
+        #expect(monitor.firstAnswerStatus == nil)
+    }
+
+    @Test("末帧未再变化，原答复核失败后单独的事实只能再核对一次", arguments: [true, false])
+    func stableMixedReply(confirmed: Bool) async throws {
+        let monitor = Monitor()
+        let fact = "正在编译任务 B"
+        let original = fact + "\n之前已重试多次。"
+        var shown = [String]()
+        monitor.show = { shown.append($0.body) }
+        monitor.start(
+            Mission("读取可见状态", feedback: .continuous, manualContinuous: true),
+            source: FixtureReader(), scriptEnabled: true, screen: { _ in .escalate },
+            review: { input in
+                #expect(input.answer == original || input.answer == fact)
+                return input.answer == fact && confirmed ? .supported : .insufficient
+            },
+            infer: { _, _ in
+                Inference(text: "@check\n" + original, firstToken: 0, total: 0, sampledFacts: fact)
+            })
+        defer { monitor.stop() }
+        try await waitForMonitor { !monitor.turns.isEmpty }
+        let turn = try #require(monitor.turns.first)
+        #expect(turn.earlierCheck?.contains("insufficient") == true && turn.script == "通过")
+        #expect(monitor.reviewCallsPerMinute == 4)
+        #expect(turn.outcome == (confirmed ? .published : .blocked))
+        #expect(shown == (confirmed ? [fact] : []) && monitor.active)
+    }
+
     @Test("初次汇报和定时无变化均按实际窗口弹卡，停止后采集结束")
     func floatingCard() async throws {
         let source = FixtureReader()
@@ -193,6 +415,7 @@ extension MonitorTests {
         let timeout = try #require(monitor.turns.last)
         #expect(timeout.outcome == .blocked && timeout.result.contains("超时") && timeout.result.contains("第二层"))
         #expect(timeout.errors[.review]?.contains("超时") == true)
+        #expect(timeout.stage == .review && timeout.reason?.contains("超时") == true)
         #expect(monitor.active && monitor.lastNotice == nil && monitor.session.messages.isEmpty)
         #expect(monitor.session.status == .observing)
         monitor.start(
@@ -347,6 +570,8 @@ extension MonitorTests {
             #expect(monitor.turns.first?.answer == "@silent")
             #expect(monitor.lastNotice?.body == "已检查当前内容，等待新事件。")
             #expect(monitor.lastNotice?.kind == .summary)
+            #expect(monitor.lastAnswer == nil)
+            #expect(monitor.firstAnswerStatus?.contains("暂无新提醒") == true)
         }
     }
 

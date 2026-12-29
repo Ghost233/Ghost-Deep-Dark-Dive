@@ -168,6 +168,21 @@ struct OptionsView: View {
             }
         }.pickerStyle(.segmented).labelsHidden()
         Text(explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if !desk.mode.acts {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("画面尺寸", selection: $desk.capture.scale) {
+                    ForEach(CaptureOptions.Scale.allCases, id: \.self) { scale in
+                        Text(scale == .full ? "原始" : "\(scale.rawValue)%").tag(scale)
+                    }
+                }.pickerStyle(.segmented)
+                Picker("画面色彩", selection: $desk.capture.grayscale) {
+                    Text("原色").tag(false)
+                    Text("黑白").tag(true)
+                }.pickerStyle(.segmented)
+                Text("默认保留所选范围的全部像素。缩小可能看不清小字，黑白会丢失颜色信息。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.padding(11).well().disabled(desk.reading == .ax)
+        }
         HStack {
             Text("系统权限").font(.headline)
             Spacer()
@@ -193,7 +208,7 @@ struct OptionsView: View {
                 pane: "ListenEvent"
             ) { _ = CGRequestListenEventAccess() }
             if desk.mode.acts && !desk.canPost {
-                Text("方向键还需要系统允许控制电脑。只按已核验的导航按钮时无需方向键。")
+                Text("键盘和鼠标事件需要系统允许控制电脑。原生控件可通过辅助功能直接操作。")
                     .foregroundStyle(.secondary).font(.caption)
             }
         }.padding(11).well()
@@ -203,7 +218,7 @@ struct OptionsView: View {
             Toggle(isOn: $desk.experimentalControls) {
                 Label("实验性操作", systemImage: "hand.raised.fill").font(.headline)
             }.toggleStyle(.switch).tint(.operation)
-            Text("仅本次运行有效。开启后仍需选择操作模式并手动开始。方向键和导航按钮会改变目标状态，请只用测试窗口。")
+            Text("仅本次运行有效。开启后仍需选择操作模式并手动开始。操作可点击、拖动、输入文字和使用系统剪贴板。前台操作可以切换应用。请选择可恢复的测试窗口。")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             Text("按 Esc 暂停，连按两次强制终止。关闭开关会停止操作，退出后恢复只读。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -213,7 +228,7 @@ struct OptionsView: View {
     private var explanation: String {
         switch desk.reading {
         case .automatic:
-            desktop ? "只看桌面上可见的画面。优先本地识字，读不到时再传图。" : "优先读取辅助功能文字，内容不足或读取不全时尝试用本机识字补充。"
+            desktop ? "持续看可见桌面，按需在本机识字。" : "持续看目标画面，辅助功能和本机识字补充文字。"
         case .ax: "仅读取目标应用提供的辅助功能信息，不截图。"
         case .visual: desktop ? "将每个显示器的可见画面交给本地模型，适合图表和布局。" : "将目标窗口的画面和辅助功能文字一起交给本地模型。"
         }

@@ -9,6 +9,7 @@ package enum Feedback: Equatable, Sendable {
 package struct Mission: Equatable, Sendable {
     package let instruction: String
     package let feedback: Feedback
+    let manualContinuous: Bool
     package enum Attention: String, CaseIterable, Decodable, Sendable {
         case everyChange, clock, selection, visual, exact, currentOnly, stillPresent, idleOnly
         case numberOnly, calculation, estimate
@@ -22,16 +23,20 @@ package struct Mission: Equatable, Sendable {
     var requiresExactFormat: Bool { attention.contains(.exact) || attention.contains(.numberOnly) }
     var tracksVisualDetails: Bool { attention.contains(.visual) }
     var requestsSimpleInactivity: Bool { idleSeconds != nil && attention.contains(.idleOnly) }
-    var allowsRetrospective: Bool {
-        !requiresPresentSignal && !requiresExactFormat && !tracksVisualDetails && !attention.contains(.currentOnly)
+    var allowsRetrospective: Bool { allowsSnapshot(withImage: false) }
+
+    func allowsSnapshot(withImage: Bool) -> Bool {
+        guard !requiresPresentSignal, !attention.contains(.currentOnly) else { return false }
+        return (!requiresExactFormat && !tracksVisualDetails) || (manualContinuous && withImage)
     }
 
     package init(
         _ instruction: String, feedback: Feedback, attention: Set<Attention> = [], idleSeconds: Int? = nil,
-        stopText: String = ""
+        stopText: String = "", manualContinuous: Bool = false
     ) {
         self.instruction = instruction
         self.feedback = feedback
+        self.manualContinuous = manualContinuous && feedback == .continuous
         self.attention = attention
         self.idleSeconds = idleSeconds
         self.stopText = stopText
@@ -80,6 +85,9 @@ struct AXComparison {
 package struct WindowSnapshot: Sendable {
     package let text: String
     package let capturedAt: TimeInterval
+    /// WindowServer time for the actual input pixels. A health check never advances it.
+    package let displayedAt: TimeInterval?
+    package let textOnlyChange: Bool
 
     package let source: String
     package let images: [Data]
@@ -99,7 +107,7 @@ package struct WindowSnapshot: Sendable {
 
     // Keep the list at the start of a split view when the adjacent document is long.
     // Plain logs keep their most recent tail. Avoid joining fragments into a fabricated row.
-    private static func excerpt(_ text: String, source: String, limit: Int) -> String {
+    static func excerpt(_ text: String, source: String, limit: Int) -> String {
         guard text.count > limit else { return text }
         let marker = "\n【中间文字省略】\n"
         let head = text.prefix(limit / 3)
@@ -116,7 +124,8 @@ package struct WindowSnapshot: Sendable {
     package init(
         _ text: String, at time: TimeInterval, source: String = "AX",
         jpeg: Data? = nil, coverage: String = "", extraImages: [Data] = [], localStatus: String? = nil,
-        hasTextEvidence: Bool? = nil, recurringMotion: Bool = false, windowIDs: [UInt32] = []
+        hasTextEvidence: Bool? = nil, recurringMotion: Bool = false, windowIDs: [UInt32] = [],
+        displayedAt: TimeInterval? = nil, textOnlyChange: Bool = false
     ) {
         self.text = Self.excerpt(text, source: source, limit: 16_000)
         self.source = source
@@ -128,10 +137,15 @@ package struct WindowSnapshot: Sendable {
         self.localStatus = localStatus
         self.coverage = coverage
         capturedAt = time
+        self.displayedAt = displayedAt
+        self.textOnlyChange = textOnlyChange
     }
 
     func sameScope(as previous: WindowSnapshot) -> Bool {
-        windowIDs == previous.windowIDs && source == previous.source && localStatus == previous.localStatus
+        if displayedAt != nil, previous.displayedAt != nil, !windowIDs.isEmpty {
+            return windowIDs == previous.windowIDs && localStatus == previous.localStatus
+        }
+        return windowIDs == previous.windowIDs && source == previous.source && localStatus == previous.localStatus
             && coverage == previous.coverage && hasTextEvidence == previous.hasTextEvidence
             && images.count == previous.images.count
     }

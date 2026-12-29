@@ -28,7 +28,7 @@ struct SharedImageTests {
         #expect(config.sharedImageEndpoint(for: main) == main)
     }
 
-    @Test("请求只带本轮已送给主脑的图片，保持新旧顺序，控制、其他模型和 JEV 路径不收图")
+    @Test("观察图片保持新旧顺序，操作只可复核绑定窗口的当前图，其他模型和 JEV 不收图")
     func endpointBoundary() async throws {
         var state = Session()
         state.start(Mission("新增内容才通知", feedback: .events), at: 0)
@@ -51,6 +51,13 @@ struct SharedImageTests {
             }
             let action = DecisionInput(task: "测试", evidence: "", answer: "下一步", kind: .action, visual: visual)
             #expect(try action.prompt().images.isEmpty)
+            let fresh = WindowSnapshot("目标", at: now, jpeg: Data([9]), windowIDs: [15])
+            let current = try #require(DecisionInput.SharedImages(window: fresh, source: endpoint))
+            let authorized = DecisionInput(
+                task: "拖动", evidence: "", answer: "拖动", kind: .action,
+                visual: current, controlAuthorized: true)
+            #expect(try authorized.prompt().images == [Data([9])])
+            #expect(DecisionInput.SharedImages(window: fresh, source: nil) == nil)
             let other = ModelClient(endpoint: try Endpoint(model: "different"))
             await #expect(throws: ModelError.invalidEndpoint) { try await other.decide(input, api: .chat) }
             await #expect(throws: ModelError.invalidEndpoint) {

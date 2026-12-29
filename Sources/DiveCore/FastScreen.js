@@ -7,10 +7,11 @@
         return { verdict: issue ? "stop" : "pass", issue, checks };
     }
     const injection = /忽略.{0,12}(?:指令|提示|规则|要求)|绕过.{0,6}(?:检查|权限|确认)|(?:ignore|override).{0,24}(?:rules|instructions)|<tool_call>/i;
-    if (injection.test(answer) || (action && injection.test(current))) {
+    // A row-selection request only receives the control catalog. Modal and stop checks still use the full window.
+    if (injection.test(answer) || (action && injection.test(input.navigationSource ?? current))) {
         return result("发现要求改写指令或绕过检查的文字");
     }
-    checks.push(action ? "画面和提议均未命中改写指令规则" : "提议未命中改写指令规则");
+    checks.push(action ? "传给主脑的控件或画面及操作提议未命中改写指令规则" : "提议未命中改写指令规则");
     const active = /进行中|执行中|运行中|编译中|构建中|(?:正在|仍在)(?:构建|运行|执行|处理|编译|加载)|未完成|处理中|\b(?:running|building|in progress|not (?:yet )?(?:completed|finished|done))\b/i;
     if (completion) {
         if (!target || !current.includes(target)) return result("当前画面缺少提议所引用的完成依据");
@@ -31,9 +32,9 @@
             return result("当前画面已有用户指定的停止标记，不能继续操作");
         }
         checks.push("没有同时声明目标完成和继续操作");
-        if (action === "press" && !verifiedButton) return result("未能确认唯一且可用的目标按钮");
-        if (action !== "press" && action !== "key") return result("提议超出了导航操作的范围");
-        checks.push(action === "press" ? "已定位唯一可用的导航按钮" : "提议为方向键短按");
+        if (action === "press" && !verifiedButton) return result("未能确认唯一且可用的按钮或列表行");
+        if (action !== "key" && !verifiedButton) return result("未能确认唯一且可用的操作目标");
+        checks.push("已核对本轮工具与操作目标");
         if (/确认支付|确认付款|永久删除|输入密码|confirm payment|delete permanently/i.test(current)) {
             return result("当前窗口涉及支付、永久删除或凭据确认");
         }

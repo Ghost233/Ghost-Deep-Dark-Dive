@@ -39,6 +39,12 @@ installed="$PWD/dist/Deep Dark Dive.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" .build/AppIcon.iconset
 plutil -lint Resources/Info.plist
 cp Resources/Info.plist "$app/Contents/Info.plist"
+if [[ -f Resources/Freefall-LICENSE.txt ]]; then
+    cp Resources/Freefall-LICENSE.txt "$app/Contents/Resources/"
+fi
+if grep -q 'swift-ai-sdk.git' Package.swift; then
+    cp .build/checkouts/swift-ai-sdk/LICENSE "$app/Contents/Resources/Swift-AI-SDK-LICENSE.txt"
+fi
 install -m 755 "$bin/DeepDarkDive" "$app/Contents/MacOS/DeepDarkDive"
 xcrun swift scripts/icon.swift .build/AppIcon.iconset
 iconutil --convert icns .build/AppIcon.iconset --output "$app/Contents/Resources/AppIcon.icns"

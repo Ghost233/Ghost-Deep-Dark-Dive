@@ -103,6 +103,13 @@ enum WindowTest {
                     x: index % 35 * 12, y: 144 - index / 35 * 7, width: index == 700 ? 150 : 12, height: 10)
                 content.addSubview(field)
             }
+            let scroll = NSScrollView(frame: NSRect(x: 160, y: 20, width: 180, height: 36))
+            let page = NSView(frame: NSRect(x: 0, y: 0, width: 180, height: 108))
+            let outside = NSTextField(labelWithString: "滚动区外的文字")
+            outside.frame = NSRect(x: 0, y: 44, width: 140, height: 20)
+            page.addSubview(outside)
+            scroll.documentView = page
+            content.addSubview(scroll)
             panels[0].contentView = content
             panels[0].display()
         } else if action == "close" {
@@ -306,7 +313,9 @@ enum WindowTest {
             let result = try await longList.sample()
             await longList.stop()
             print("长列表 AX 读取", result.nodes, "行，已读到末尾详情", result.observation.text.contains("明细已就绪"))
-            guard result.observation.text.contains("明细已就绪"), result.observation.images.isEmpty else {
+            guard result.observation.text.contains("明细已就绪"),
+                !result.observation.text.contains("滚动区外的文字"), result.observation.images.isEmpty
+            else {
                 throw CaptureProblem.empty
             }
         }

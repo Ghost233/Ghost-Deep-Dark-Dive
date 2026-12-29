@@ -10,6 +10,9 @@ package actor ScopeReader: SampleSource {
     private let reading: ReadMode
     private let applications: [Target]
     private let listOverview: Bool
+    private let options: CaptureOptions
+    private nonisolated let signal: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
+    package nonisolated var updates: AsyncStream<Void>? { signal?.stream }
     private var readers: [CGWindowID: WindowReader] = [:]
     private var surfaces: [CGDirectDisplayID: Surface] = [:]
     private var stopped = false
@@ -21,27 +24,69 @@ package actor ScopeReader: SampleSource {
     }
 
     private struct Surface {
+        let feed: LiveFrames
+        let bounds: CGRect
+        let included: [CGWindowID]
+        let excluded: [pid_t]
+        var regions = [CGRect]()
+        var displayedAt: TimeInterval?
+        var lastOCR: TimeInterval?
         var filter = FrameFilter()
         var lines: [ScreenLine] = []
         var image: Data?
     }
 
     package init(
-        _ scope: Scope, mode: RunMode, reading: ReadMode, applications: [Target] = [], listOverview: Bool = false
+        _ scope: Scope, mode: RunMode, reading: ReadMode, applications: [Target] = [], listOverview: Bool = false,
+        options: CaptureOptions = .init()
     ) {
         self.scope = scope
         self.mode = mode
         self.reading = reading
         self.applications = applications
         self.listOverview = listOverview
+        self.options = options
+        if !mode.acts && reading == .automatic { VisionReader.prepare() }
+        signal =
+            !mode.acts && reading != .ax
+            ? AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1)) : nil
         identified = Set(applications.map(\.app))
+    }
+
+    /// Start the selected feed concurrently with task interpretation, without retaining an old first answer.
+    package func prepare() async throws {
+        guard !stopped, !mode.acts, scope.target != nil, reading != .ax, Permissions.screen,
+            !Permissions.locked, !Task.isCancelled
+        else { return }
+        let windows = Target.windows()
+        guard let target = scope.matches(windows).first,
+            mode.isBackground
+                || (target.id == windows.first?.id
+                    && NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid)
+        else { return }
+        let reader = WindowReader(target: target, mode: reading, updates: signal?.continuation, options: options)
+        readers[target.id] = reader
+        do {
+            try await reader.prepare()
+        } catch {
+            await readers.removeValue(forKey: target.id)?.stop()
+            if let problem = error as? CaptureProblem, problem == .streamEnded || problem == .noScreen {
+                throw problem
+            }
+        }
     }
 
     package func stop() async {
         stopped = true
-        surfaces.removeAll()
+        signal?.continuation.finish()
+        closeSurfaces()
         for reader in readers.values { await reader.stop() }
         readers.removeAll()
+    }
+
+    private func closeSurfaces() {
+        for surface in surfaces.values { surface.feed.stop() }
+        surfaces.removeAll()
     }
 
     private func check() throws {
@@ -62,7 +107,7 @@ package actor ScopeReader: SampleSource {
             throw CaptureProblem.gone
         }
         let result: Sample
-        if scope == .desktop && !mode.isBackground {
+        if scope == .desktop && (!mode.isBackground || (!mode.acts && applications.isEmpty)) {
             result = try await desktop(windows, start: start)
         } else {
             do {
@@ -88,7 +133,7 @@ package actor ScopeReader: SampleSource {
             }
         }
         if result.observation.localStatus != nil {
-            surfaces.removeAll()
+            closeSurfaces()
             for reader in readers.values { await reader.clearFrame() }
         }
         try check()
@@ -170,11 +215,14 @@ package actor ScopeReader: SampleSource {
             let name = identified.sorted().joined(separator: "、")
             return waiting("当前桌面看不到 \(name)。请让它露出来，或选择后台观察。", at: start)
         }
-        surfaces = surfaces.filter { id, _ in displays.contains { $0.displayID == id } }
+        for id in surfaces.keys where !displays.contains(where: { $0.displayID == id }) {
+            surfaces.removeValue(forKey: id)?.feed.stop()
+        }
         var text = [String]()
         var images = [Data]()
         var changed = false
         var foundBody = false
+        var displayedAt: TimeInterval?
         for (index, display) in displays.enumerated() {
             try check()
             let regions = visible[index]
@@ -183,49 +231,57 @@ package actor ScopeReader: SampleSource {
             if identified.isEmpty {
                 filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
             } else {
-                guard !regions.isEmpty else { continue }
+                guard !regions.isEmpty else {
+                    surfaces.removeValue(forKey: display.displayID)?.feed.stop()
+                    continue
+                }
                 let matched = content.windows.filter { window in
                     owners.contains { $0.id == window.windowID && $0.pid == window.owningApplication?.processID }
                 }
                 guard matched.count == owners.count else { throw CaptureProblem.changed }
                 filter = SCContentFilter(display: display, including: matched)
             }
-            if #available(macOS 14.2, *) { filter.includeMenuBar = false }
-            let config = SCStreamConfiguration()
-            config.showsCursor = false
-            config.capturesAudio = false
-            let scale = min(2, 2220 / max(display.frame.width, display.frame.height))
-            config.width = Int(display.frame.width * scale)
-            config.height = Int(display.frame.height * scale)
-            let capture = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            if #available(macOS 14.2, *) { filter.includeMenuBar = identified.isEmpty }
+            let included = identified.isEmpty ? [] : owners.map(\.id).sorted()
+            let omitted = excluded.map(\.processID).sorted()
+            let id = display.displayID
+            if let previous = surfaces[id],
+                previous.feed.stalled || previous.bounds != display.frame
+                    || previous.included != included || previous.excluded != omitted
+            {
+                surfaces.removeValue(forKey: id)?.feed.stop()
+            }
+            if surfaces[id] == nil {
+                let feed = LiveFrames(updates: signal?.continuation)
+                surfaces[id] = Surface(feed: feed, bounds: display.frame, included: included, excluded: omitted)
+                let config = LiveFrames.configuration(filter, options: options)
+                try await feed.start(filter: filter, configuration: config)
+            }
             try check()
-            let parts = regions.flatMap(\.rects)
+            guard var surface = surfaces[id] else { throw CancellationError() }
+            let captured = try surface.feed.current()
+            let parts = identified.isEmpty ? [] : regions.flatMap(\.rects)
             let bounds = identified.isEmpty ? display.frame : parts.reduce(CGRect.null) { $0.union($1) }
-            let frame =
-                identified.isEmpty
-                ? capture
-                : try VisionReader.mask(
-                    capture, on: display.frame, keeping: parts)
-            #if DEBUG
-            if CommandLine.arguments.contains("--check-observation") {
-                print("桌面捕获", ProcessInfo.processInfo.systemUptime - start, frame.width, frame.height)
-            }
-            #endif
-            var surface = surfaces[display.displayID] ?? Surface()
-            if try surface.filter.changed(frame) {
-                changed = true
-                let useOCR = reading == .automatic ? try await VisionReader.prepared() : false
-                try check()
-                guard Permissions.screen else { throw CaptureProblem.noScreen }
-                surface.lines = useOCR ? (try? VisionReader.lines(frame)) ?? [] : []
-                surface.image = surface.lines.isEmpty ? try VisionReader.jpeg(frame) : nil
-                surfaces[display.displayID] = surface
-                #if DEBUG
-                if CommandLine.arguments.contains("--check-observation") {
-                    print("捕获和解析", ProcessInfo.processInfo.systemUptime - start, "OCR", useOCR)
+            if surface.displayedAt != captured.displayedAt || parts != surface.regions {
+                let image = try captured.image()
+                let frame =
+                    identified.isEmpty ? image : try VisionReader.mask(image, on: display.frame, keeping: parts)
+                if try surface.filter.changed(frame) {
+                    changed = true
+                    surface.image = try options.encode(frame)
+                    surface.lines = []
+                    if reading == .automatic, start - (surface.lastOCR ?? -.infinity) >= 1,
+                        await VisionReader.recognizerReady()
+                    {
+                        surface.lastOCR = start
+                        surface.lines = (try? VisionReader.lines(frame)) ?? []
+                    }
                 }
-                #endif
+                surface.displayedAt = captured.displayedAt
+                surface.regions = parts
+                surfaces[id] = surface
             }
+            displayedAt = max(displayedAt ?? 0, captured.displayedAt)
             let names = Set(owners.map(\.app)).sorted()
             let grouped = DesktopLayout.group(
                 surface.lines, on: bounds, windows: owners, matching: identified)
@@ -243,7 +299,7 @@ package actor ScopeReader: SampleSource {
             text.joined(separator: "\n"), at: start, source: source,
             jpeg: images.first, coverage: "\(text.count) 块屏幕 · 仅可见部分",
             extraImages: Array(images.dropFirst()), hasTextEvidence: foundBody,
-            windowIDs: Set(visible.flatMap { $0.map { $0.target.id } }).sorted())
+            windowIDs: Set(visible.flatMap { $0.map { $0.target.id } }).sorted(), displayedAt: displayedAt)
         return Sample(
             observation: snapshot, window: label,
             readTime: ProcessInfo.processInfo.systemUptime - start, visualChanged: changed)
@@ -293,13 +349,16 @@ package actor ScopeReader: SampleSource {
             try check()
             let reader =
                 readers[window.id]
-                ?? WindowReader(target: window, mode: reading, forControl: mode.acts, listOverview: listOverview)
+                ?? WindowReader(
+                    target: window, mode: reading, forControl: mode.acts, listOverview: listOverview,
+                    updates: signal?.continuation, options: options)
             readers[window.id] = reader
             do {
                 samples.append(try await reader.sample())
                 windowIDs.append(window.id)
             } catch {
                 failure = error
+                if error as? CaptureProblem == .streamEnded { throw error }
                 if error as? CaptureProblem == .moving {
                     // Another readable window may still produce a sample. Drop the missing window's pixels now.
                     await reader.clearFrame()
@@ -335,7 +394,9 @@ package actor ScopeReader: SampleSource {
             coverage: notes.joined(separator: " · "), extraImages: Array(images.dropFirst()),
             hasTextEvidence: samples.contains { $0.observation.hasTextEvidence },
             recurringMotion: samples.count == 1 && first.observation.recurringMotion,
-            windowIDs: windowIDs.sorted()
+            windowIDs: windowIDs.sorted(),
+            displayedAt: samples.compactMap { $0.observation.displayedAt }.max(),
+            textOnlyChange: samples.count == 1 && first.observation.textOnlyChange
         )
         return Sample(
             observation: snapshot, window: label,

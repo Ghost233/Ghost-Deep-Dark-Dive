@@ -13,7 +13,7 @@ extension DecisionInput {
 
     package func checkScript(
         current: WindowSnapshot, action: ActionDecision? = nil, verifiedButton: Bool = false,
-        continuous: Bool = true
+        continuous: Bool = true, navigationSource: String? = nil
     ) -> (issue: String?, checks: [String]) {
         guard current.localStatus == nil, current.hasTextEvidence || !current.images.isEmpty else {
             return ("当前窗口没有可用证据", [])
@@ -33,6 +33,9 @@ extension DecisionInput {
             "claimsCompletion": claimsCompletion,
             "showsCompletion": claimsCompletion && Analysis.declaresCompletion(evidenceText),
         ]
+        if action?.kind == .press && verifiedButton, let navigationSource {
+            input["navigationSource"] = navigationSource
+        }
         if let change {
             var pair: [String: Any] = ["numeric": change.numeric]
             pair["before"] = change.before

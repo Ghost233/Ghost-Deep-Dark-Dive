@@ -123,6 +123,15 @@ struct ModelTests {
             #"data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}],"timings":{"prompt_ms":50.0,"predicted_ms":34.0}}"#
         )
         #expect(stream.computeDuration == 0.084)
+        #expect(stream.prefillDuration == 0.05)
+        #expect(stream.decodeDuration == 0.034)
+        var partial = ChatStream()
+        try partial.accept(#"data: {"choices":[],"timings":{"prompt_ms":25.0,"predicted_ms":-1.0}}"#)
+        #expect(partial.prefillDuration == 0.025)
+        #expect(partial.decodeDuration == nil)
+        #expect(partial.computeDuration == nil)
+        try partial.accept(#"data: {"choices":[],"usage":{"completion_tokens":10}}"#)
+        #expect(partial.decodeDuration == nil)
     }
 }
 

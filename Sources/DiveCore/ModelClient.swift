@@ -18,17 +18,25 @@ package struct Inference: Sendable {
     package let firstToken: TimeInterval?
     package let total: TimeInterval
     package let computeDuration: TimeInterval?
+    package let prefillDuration: TimeInterval?
+    package let decodeDuration: TimeInterval?
     package let reasoningTokens: Int?
+    /// nil for unstructured replies. An empty string means there was no separable fact.
+    package let sampledFacts: String?
 
     package init(
         text: String, firstToken: TimeInterval?, total: TimeInterval, computeDuration: TimeInterval? = nil,
-        reasoningTokens: Int? = nil, original: String? = nil
+        reasoningTokens: Int? = nil, original: String? = nil,
+        prefillDuration: TimeInterval? = nil, decodeDuration: TimeInterval? = nil, sampledFacts: String? = nil
     ) {
         self.text = text
         self.original = original ?? text
+        self.sampledFacts = sampledFacts
         self.firstToken = firstToken
         self.total = total
         self.computeDuration = computeDuration
+        self.prefillDuration = prefillDuration
+        self.decodeDuration = decodeDuration
         self.reasoningTokens = reasoningTokens
     }
 }
@@ -46,7 +54,9 @@ package struct ModelClient: Sendable {
             "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0, "ProxyAutoConfigEnable": 0,
             "ProxyAutoDiscoveryEnable": 0, "ExceptionsList": ["127.0.0.1", "::1"],
         ]
-        config.timeoutIntervalForResource = 90
+        // A local model can be queued or reasoning without producing any bytes. Cancellation,
+        // loss of the connection and an invalidated observation remain explicit exit paths.
+        config.timeoutIntervalForResource = .infinity
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
 
@@ -85,6 +95,37 @@ package struct ModelClient: Sendable {
             activity.advance(Task.isCancelled || error is CancellationError ? .cancelled : .failed)
             await onHTTP?(activity)
             throw error
+        }
+    }
+
+    // Buffer one complete tool proposal before the SDK can dispatch any part of it.
+    package func toolResponse(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = endpoint.base.appending(path: "chat/completions")
+        guard request.url == url, request.httpMethod == "POST", let body = request.httpBody
+        else { throw ModelError.invalidEndpoint }
+        var local = URLRequest(url: url, timeoutInterval: 60)
+        local.httpMethod = "POST"
+        local.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        local.httpBody = body
+        return try await post(local, model: endpoint.model) { bytes, activity in
+            guard let response = bytes.task.response else { throw ModelError.unavailable }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 1_048_576 else { throw ModelError.invalidReply }
+                data.append(byte)
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let choices = json["choices"] as? [[String: Any]], choices.count == 1,
+                let choice = choices.first
+            else { throw ModelError.invalidReply }
+            if choice["finish_reason"] as? String == "length" { throw ModelError.generationLimit }
+            guard choice["finish_reason"] as? String == "tool_calls",
+                let message = choice["message"] as? [String: Any],
+                let calls = message["tool_calls"] as? [[String: Any]], calls.count == 1
+            else { throw ModelError.invalidTool }
+            activity.advance(.tool)
+            await onHTTP?(activity)
+            return (data, response)
         }
     }
 
@@ -167,7 +208,7 @@ package struct ModelClient: Sendable {
         }
         let name = endpoint.model
         guard try await decisionModels().contains(name) else { throw ModelError.notFound }
-        var request = URLRequest(url: endpoint.base.appending(path: "systemone"), timeoutInterval: 5)
+        var request = URLRequest(url: endpoint.base.appending(path: "systemone"), timeoutInterval: .infinity)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JEV.body(model: name, input: input, layer: layer)
@@ -231,7 +272,7 @@ package struct ModelClient: Sendable {
         finish: (Inference) throws -> Value
     ) async throws -> Value {
         var request = URLRequest(
-            url: endpoint.base.appending(path: "chat/completions"), timeoutInterval: layer == nil ? 45 : 8)
+            url: endpoint.base.appending(path: "chat/completions"), timeoutInterval: .infinity)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try prompt.body(
@@ -256,13 +297,18 @@ package struct ModelClient: Sendable {
             }
             try Task.checkCancellation()
             let raw = try stream.finish()
+            let sampled = prompt.format == .sampledReply ? try Prompt.SampledReply.decode(raw) : nil
             let body =
-                observing ? ChatStream.observationText(raw, streaming: false) : try prompt.decodeObservation(raw)
+                try sampled?.text
+                ?? (observing ? ChatStream.observationText(raw, streaming: false) : prompt.decodeObservation(raw))
             guard !body.isEmpty else { throw ModelError.invalidReply }
             return try finish(
                 Inference(
                     text: body, firstToken: activity.firstText, total: activity.elapsed(),
-                    computeDuration: stream.computeDuration, reasoningTokens: stream.reasoningTokens, original: raw
+                    computeDuration: stream.computeDuration, reasoningTokens: stream.reasoningTokens,
+                    original: raw,
+                    prefillDuration: stream.prefillDuration, decodeDuration: stream.decodeDuration,
+                    sampledFacts: sampled?.facts
                 ))
         }
     }

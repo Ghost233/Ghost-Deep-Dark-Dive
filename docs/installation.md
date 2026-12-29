@@ -10,7 +10,7 @@
 
 ## 下载安装包
 
-1. 打开 [v0.1.3 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.3)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.3-macos-arm64.dmg](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.3/Deep-Dark-Dive-v0.1.3-macos-arm64.dmg) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.3/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
+1. 打开 [v0.1.4 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.4)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.4-macos-arm64.dmg](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.4/Deep-Dark-Dive-v0.1.4-macos-arm64.dmg) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.4/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
 2. 安装包和校验文件均由 GitHub Actions 生成。把两个文件放在同一目录。假设文件在「下载」目录，在终端执行以下命令。
 
    ```bash
@@ -53,10 +53,10 @@
 | --- | --- | --- |
 | 只看一个窗口里的文字，不截图 | 先选应用或窗口，再选「仅 AX」 | 辅助功能，部分系统称为设备控制 |
 | 识别画面、表格或图形 | 选「自动」或「图文」 | [录屏与系统录音](https://support.apple.com/zh-cn/guide/mac-help/mchld6aa7d23/mac)。应用只取画面，不录音 |
-| 观察整个桌面的可见画面 | 选「整个桌面」和「前台观察」 | 屏幕录制。范围包括所有显示器 |
-| 试用实验性操作 | 开启开关后再选操作模式 | 辅助功能和用于接管的输入监控。方向键还需系统允许投递输入。看图时另需屏幕录制 |
+| 观察整个桌面的可见画面 | 选「整个桌面」和观察模式 | 屏幕录制。范围包括所有显示器 |
+| 试用实验性操作 | 开启开关后再选操作模式 | 辅助功能和用于接管的输入监控。键鼠事件还需系统允许投递输入。看图时另需屏幕录制 |
 
-**只读观察不需要输入监控。** 「录屏与系统录音」是 macOS 的权限名称，助手不请求麦克风权限。部分窗口在「自动」下可只用辅助功能读取，正文不足或 AX 只读到部分内容时，可能使用窗口画面补充识别。授权后点「重新检查」。如果系统要求重启应用，请从菜单栏退出再打开，点 × 只会隐藏面板。
+**只读观察不需要输入监控。** 「录屏与系统录音」是 macOS 的权限名称，助手不请求麦克风权限。授权录屏后，「自动」会持续接收所选范围的画面。不想截图时请选「仅 AX」。授权后点「重新检查」。如果系统要求重启应用，请从菜单栏退出再打开，点 × 只会隐藏面板。
 
 ### 3. 试一次只读观察
 

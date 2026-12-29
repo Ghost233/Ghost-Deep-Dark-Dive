@@ -32,7 +32,7 @@ struct WindowMetadata {
 
 package enum CaptureProblem: Error, LocalizedError, Equatable {
     case gone, offScreen, changed, moving, axRebuilt, locked, noAX, noScreen, empty, ambiguous, protectedField,
-        failed
+        failed, streamEnded
 
     func mayRetry(_ mode: RunMode) -> Bool {
         // A redraw can briefly yield a blank frame. A second invalid frame still ends the read.
@@ -53,6 +53,7 @@ package enum CaptureProblem: Error, LocalizedError, Equatable {
         case .ambiguous: "多个窗口可能重合，无法确定对应的辅助功能窗口。"
         case .protectedField: "当前窗口含受保护的输入框，已暂停画面读取。"
         case .failed: "无法获得有效画面，请检查窗口和录屏权限。"
+        case .streamEnded: "屏幕共享已停止，未继续读取。请确认目标后重新开始。"
         }
     }
 }
