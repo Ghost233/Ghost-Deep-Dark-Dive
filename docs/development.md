@@ -7,7 +7,7 @@
 使用 macOS 和完整的 Xcode。工程使用 Swift 6、Swift Package Manager 和系统框架，没有第三方 Swift 包依赖。部署目标为 macOS 14。预览归档脚本只接受 arm64 构建。
 
 ```bash
-git clone --branch v0.1.0 https://github.com/Ghost233/Ghost-Deep-Dark-Dive.git
+git clone https://github.com/Ghost233/Ghost-Deep-Dark-Dive.git
 cd Ghost-Deep-Dark-Dive
 swift --version
 swift build
@@ -20,12 +20,18 @@ swift test
 
 | 命令 | 输出和签名方式 |
 | --- | --- |
-| `scripts/build-app.sh --preview` | 生成 `dist/v0.1.0-preview/` 下的 ZIP 和 `SHA256SUMS.txt`。使用临时签名，不会替换本机开发包。解压后即可得到应用 |
+| `scripts/build-app.sh --preview` | 在 `dist/版本号-preview/` 生成测试 DMG 和 `SHA256SUMS.txt`。使用临时签名，不会替换本机开发包 |
 | `scripts/build-app.sh` | 用本机唯一的 Apple Development 证书签署 `dist/Deep Dark Dive.app`。多张证书时用环境变量 `CODESIGN_IDENTITY` 指定证书的 SHA-1 指纹 |
 
-两条路径都使用 Release 配置。版本号取自 [Info.plist](../Resources/Info.plist)。预览 ZIP 只包含应用。脚本校验签名、架构和校验和。脚本不会上传产物或执行 Apple 公证。公开 ZIP 不包含个人开发证书。
+两条路径都使用 Release 配置。版本号取自 [Info.plist](../Resources/Info.plist)。预览 DMG 包含应用和指向 `/Applications` 的快捷方式。打包脚本只读挂载映像，核对签名、架构和应用内容。它不会上传本地文件或执行 Apple 公证。
 
 开发包沿用固定签名，更新时先核对现有开发包的签名要求，再整体替换。更换身份或改用临时签名后系统可能重新询问权限。详见 [Apple 对代码签名要求的说明](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)。
+
+## GitHub Actions 发布
+
+[预览版工作流](../.github/workflows/preview.yml)在推送 `v主版本.次版本.补丁号` 标签时运行。标签须与 `CFBundleShortVersionString` 对应，版本记录写在 [CHANGELOG.md](../CHANGELOG.md) 的同名版本小节。也可在 [Actions 页面](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/actions/workflows/preview.yml) 从 `main` 手动选择已有标签重新构建，不需要改写标签。
+
+macOS 托管运行器从标签导出应用源码，先执行 `swift test`，再用工作流所在提交的打包脚本生成并挂载验证 DMG。这样也能为引入工作流之前的标签打包。构建任务只读仓库。单独的发布任务下载同一次运行生成的文件，核对源码提交和 SHA-256，然后更新 GitHub 预发布、回下载核验附件。发布页附有构建记录。只上传 DMG 和校验文件，本机开发证书留在本机。
 
 ## 工程目录
 
@@ -34,7 +40,7 @@ swift test
 | [DeepDarkDive](../Sources/DeepDarkDive) | 菜单栏、首次引导、模型配置、两种浮窗和逐轮回看 |
 | [DiveCore](../Sources/DiveCore) | 会话状态、记忆和变化比较、请求及响应校验、内置检查脚本 |
 | [DiveMac](../Sources/DiveMac) | macOS 窗口、辅助功能、画面采集、文字识别、调度和操作检查 |
-| [DiveProbe](../Sources/DiveProbe) | 独立的开发测试程序。预览 ZIP 不包含它 |
+| [DiveProbe](../Sources/DiveProbe) | 独立的开发测试程序。预览 DMG 不包含它 |
 | [DiveCoreTests](../Tests/DiveCoreTests) | 自动化测试。网络用例使用临时本机服务 |
 | [Fixtures](../Tests/Fixtures) | 离线回放、合成模型测试和自建测试窗口 |
 
@@ -44,6 +50,7 @@ swift test
 
 ```bash
 bash -n scripts/build-app.sh
+bash -n scripts/publish-preview.sh
 plutil -lint Resources/Info.plist
 xcrun swift-format lint --strict --recursive Sources Tests scripts/icon.swift Package.swift
 swift build

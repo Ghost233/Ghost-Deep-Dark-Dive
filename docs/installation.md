@@ -10,8 +10,8 @@
 
 ## 下载安装包
 
-1. 打开 [v0.1.0 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.0)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.0-macos-arm64.zip](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.0/Deep-Dark-Dive-v0.1.0-macos-arm64.zip) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.0/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
-2. 把两个文件放在同一目录。若浏览器已自动解压，请保留原始 ZIP 供校验。假设下载在「下载」目录，在终端执行以下命令。
+1. 打开 [v0.1.0 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.0)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.0-macos-arm64.dmg](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.0/Deep-Dark-Dive-v0.1.0-macos-arm64.dmg) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.0/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
+2. 安装包和校验文件均由 GitHub Actions 生成。把两个文件放在同一目录。假设文件在「下载」目录，在终端执行以下命令。
 
    ```bash
    cd ~/Downloads
@@ -19,9 +19,9 @@
    ```
 
    核对文件名和 `OK`。未通过时停止安装，重新确认下载来源。校验值用来核对文件是否一致，不能证明发布者身份。
-3. 解压 ZIP，将 `Deep Dark Dive.app` 拖入「应用程序」，再从那里打开。以后请给这个固定位置的应用授权。它是菜单栏应用，程序坞里可能看不到图标。
+3. 双击 DMG，将 `Deep Dark Dive.app` 拖到同一窗口里的 `Applications`（应用程序）快捷方式。推出磁盘映像，从「应用程序」打开助手。以后请给这个固定位置的应用授权。它是菜单栏应用，程序坞里可能看不到图标。
 
-**此预览包使用临时签名，未使用 Developer ID 签名，也未通过 Apple 公证。** 本机 Gatekeeper 评估拒绝了预览包。macOS 可能阻止第一次打开。
+**此预览包使用临时签名，未使用 Developer ID 签名，也未通过 Apple 公证。** macOS 的 Gatekeeper 可能阻止第一次打开。
 
 如果提示无法验证开发者，并且你已核实来源、校验通过且信任此版本，可按 [Apple 的安全打开指引](https://support.apple.com/zh-cn/102445) 操作。尝试打开后，在「系统设置 → 隐私与安全性」中查看是否有该应用的「仍要打开」选项。若系统提示恶意软件、文件损坏，或管理策略不允许打开，请停止安装。不要关闭系统安全检查。也可以[审阅源码并在本机编译](development.md)。
 

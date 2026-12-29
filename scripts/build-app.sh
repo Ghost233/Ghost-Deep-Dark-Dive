@@ -1,11 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
-
-if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--preview") ]]; then
-    echo "Usage: scripts/build-app.sh [--preview]" >&2
+if [[ $# -gt 2 || ($# -ge 1 && "$1" != "--preview") ]]; then
+    echo "Usage: scripts/build-app.sh [--preview [source-directory]]" >&2
     exit 2
 fi
+# A workflow can package an existing source tag without moving the tag.
+cd "${2:-$(dirname "$0")/..}"
 
 identity="${CODESIGN_IDENTITY:-}"
 if [[ "${1:-}" == "--preview" ]]; then
@@ -25,7 +25,14 @@ swift build -c release --product DeepDarkDive
 bin="$(swift build -c release --show-bin-path)"
 mkdir -p dist
 stage="$(mktemp -d "$PWD/dist/.package.XXXXXXXX")"
-trap 'rm -rf -- "$stage"' EXIT
+mounted=""
+cleanup() {
+    if [[ -n "$mounted" ]]; then
+        hdiutil detach "$mounted" -quiet || return 1
+    fi
+    rm -rf -- "$stage"
+}
+trap cleanup EXIT
 app="$stage/Deep Dark Dive.app"
 installed="$PWD/dist/Deep Dark Dive.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" .build/AppIcon.iconset
@@ -42,7 +49,7 @@ if [[ "$identity" == "-" ]]; then
     [[ "$arch" == arm64 ]] || { echo "预览包需要 Apple 芯片构建环境。" >&2; exit 1; }
     version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-    name="Deep-Dark-Dive-v$version-macos-$arch.zip"
+    name="Deep-Dark-Dive-v$version-macos-$arch.dmg"
     destination="$PWD/dist/v$version-preview"
     xcrun strip -S -x "$executable"
     codesign --force --sign - --options runtime --timestamp=none "$app"
@@ -51,7 +58,20 @@ if [[ "$identity" == "-" ]]; then
         echo "预览包包含构建路径或测试入口，未生成归档。" >&2
         exit 1
     fi
-    ditto -c -k --norsrc --keepParent "$app" "$stage/$name"
+    mkdir "$stage/image" "$stage/check"
+    mv "$app" "$stage/image/"
+    ln -s /Applications "$stage/image/Applications"
+    hdiutil create -quiet -volname "Deep Dark Dive" -srcfolder "$stage/image" \
+        -fs HFS+ -format UDZO "$stage/$name"
+    hdiutil verify -quiet "$stage/$name"
+    hdiutil attach -quiet -readonly -nobrowse -mountpoint "$stage/check" "$stage/$name"
+    mounted="$stage/check"
+    packaged="$mounted/Deep Dark Dive.app"
+    [[ "$(readlink "$mounted/Applications")" == /Applications ]]
+    codesign --verify --deep --strict --verbose "$packaged"
+    diff -qr "$stage/image/Deep Dark Dive.app" "$packaged"
+    hdiutil detach -quiet "$mounted"
+    mounted=""
     (cd "$stage" && shasum -a 256 "$name" > SHA256SUMS.txt)
     mkdir -p "$destination"
     mv "$stage/$name" "$stage/SHA256SUMS.txt" "$destination/"
