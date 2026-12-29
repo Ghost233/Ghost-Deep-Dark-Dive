@@ -1,0 +1,528 @@
+import Foundation
+import Network
+import Testing
+
+@testable import DiveCore
+@testable import DiveMac
+
+/// A real, loopback-only server: no model, no user data, no WAN.
+@MainActor
+private final class LocalHTTP {
+    let listener: NWListener
+    var connections: [NWConnection] = []
+    var requests = 0
+    var paths: [String] = []
+
+    init() throws {
+        let options = NWParameters.tcp
+        options.requiredInterfaceType = .loopback
+        listener = try NWListener(using: options)
+    }
+
+    func start(reply: String, second: String? = nil) async throws -> ModelClient {
+        listener.newConnectionHandler = { [weak self] connection in
+            Task { @MainActor in
+                guard let self else { return }
+                self.connections.append(connection)
+                connection.start(queue: .main)
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                    Task { @MainActor in
+                        self.requests += 1
+                        if let data,
+                            let path = String(decoding: data, as: UTF8.self).split(separator: "\r\n").first
+                        {
+                            self.paths.append(String(path))
+                        }
+                        let response = self.requests == 2 ? second ?? reply : reply
+                        connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
+                    }
+                }
+            }
+        }
+        let (ready, sink) = AsyncStream<NWEndpoint.Port>.makeStream()
+        listener.stateUpdateHandler = { [listener] state in
+            if case .ready = state, let port = listener.port { sink.yield(port) }
+            if case .failed = state { sink.finish() }
+        }
+        listener.start(queue: .main)
+        var ports = ready.makeAsyncIterator()
+        guard let bound = await ports.next() else { throw ModelError.unavailable }
+        listener.stateUpdateHandler = nil
+        return try ModelClient(endpoint: Endpoint("http://127.0.0.1:\(bound.rawValue)/v1"))
+    }
+
+    func stop() {
+        listener.cancel()
+        for connection in connections { connection.cancel() }
+    }
+}
+
+@MainActor
+@Suite("本地网络边界")
+struct NetworkTests {
+    @Test("只根据对话 POST 和 SSE 记录请求阶段、首字和终点，不请求模型目录或获取推理正文")
+    func httpActivity() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let body = """
+            data: {"choices":[{"delta":{"reasoning_content":"内部文字"}}]}
+
+            data: {"choices":[{"delta":{"content":"正文"}}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+            data: [DONE]
+
+            """
+        let base = try await server.start(
+            reply:
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                + body)
+        var phases = [HTTPActivity]()
+        let client = ModelClient(endpoint: base.endpoint, onHTTP: { phases.append($0) })
+        let result = try await client.run(Prompt(system: "规则", input: "样本"))
+        #expect(result.text == "正文")
+        #expect(server.paths == ["POST /v1/chat/completions HTTP/1.1"])
+        #expect(phases.map(\.phase) == [.sending, .headers, .reasoning, .streaming, .completed])
+        #expect(Set(phases.map(\.id)).count == 1)
+        #expect(Set(phases.map(\.startedAt)).count == 1)
+        #expect(phases.first?.code == nil)
+        #expect(phases.last?.code == 200)
+        #expect(phases.last?.firstText == result.firstToken)
+        let done = try #require(phases.last)
+        #expect(!done.running)
+        #expect(done.elapsed(at: done.started + 500) == done.elapsed(at: done.started + 50))
+        #expect(phases.first?.elapsed(at: done.started + 5) == 5)
+    }
+
+    @Test("模型接口失败时显示 HTTP 状态和终止耗时，不能把错误当作完成")
+    func httpFailure() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let base = try await server.start(reply: "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n")
+        var phases = [HTTPActivity]()
+        let client = ModelClient(endpoint: base.endpoint, onHTTP: { phases.append($0) })
+        do {
+            _ = try await client.run(Prompt(system: "", input: "样本"))
+            Issue.record("非 2xx 不能成功")
+        } catch let error as ModelError {
+            #expect(error == .http(503))
+        }
+        #expect(phases.last?.phase == .failed)
+        #expect(phases.last?.code == 503)
+        #expect(phases.last?.running == false)
+        #expect(server.requests == 1)
+    }
+
+    @Test("拒绝 307 重定向，不重发图文请求")
+    func blockRedirect() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let client = try await server.start(
+            reply: "HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n")
+        do {
+            _ = try await client.run(Prompt(system: "test", input: "synthetic"))
+            Issue.record("不应接受重定向")
+        } catch let error as ModelError {
+            #expect(error == .http(307))
+        }
+        #expect(server.requests == 1)
+    }
+
+    @Test("每次关键复核先确认本机路由，已下线时只发发现请求，不换模型", arguments: [true, false])
+    func decisionAvailability(ready: Bool) async throws {
+        func response(_ json: String) -> String {
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n"
+                + json
+        }
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let catalog =
+            ready
+            ? #"{"data":[{"id":"judge","source":"native","owned_by":"local"}]}"#
+            : #"{"data":[{"id":"other","source":"native","owned_by":"local"}]}"#
+        let result = """
+            {"model":"judge","answers":{"grounding":{"type":"choice","choice":"contradicted",
+            "probabilities":{"supported":0.1,"contradicted":0.8,"insufficient":0.1}}}}
+            """
+        let client = try await server.start(reply: response(catalog), second: response(result))
+        let judge = try ModelClient(endpoint: Endpoint(client.endpoint.base.absoluteString, model: "judge"))
+        do {
+            let verdict = try await judge.decide(
+                DecisionInput(task: "测试", evidence: "进行中", answer: "完成"), api: .jev)
+            #expect(ready && verdict == .contradicted)
+        } catch let error as ModelError {
+            #expect(!ready && error == .notFound)
+        }
+        let expected = ["GET /v1/models HTTP/1.1"] + (ready ? ["POST /v1/systemone HTTP/1.1"] : [])
+        #expect(server.paths == expected)
+    }
+
+    @Test("复核使用相同回环网络边界，拒绝 HTTP 重定向")
+    func reviewTransport() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let client = try await server.start(
+            reply: "HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n")
+        do {
+            let judge = try ModelClient(
+                endpoint: Endpoint(client.endpoint.base.absoluteString, model: "local-judge"))
+            _ = try await judge.decide(
+                DecisionInput(task: "测试", evidence: "进行中", answer: "完成"), api: .jev)
+            Issue.record("JEV 请求被重定向")
+        } catch let failure as ModelError {
+            #expect(failure == .http(307))
+        }
+        #expect(server.requests == 1)
+    }
+
+    @Test("已收到 SSE 响应头但正文阻塞时，取消应及时返回")
+    func blockedStream() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let client = try await server.start(
+            reply:
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100000\r\n\r\n: ping\n\n")
+        var events = [HTTPActivity]()
+        let measured = ModelClient(endpoint: client.endpoint, onHTTP: { events.append($0) })
+        let task = Task { try await measured.run(Prompt(system: "test", input: "synthetic")) }
+        for _ in 0..<50 where events.last?.phase != .headers { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(server.requests == 1)
+        let headers = try #require(events.last)
+        #expect(headers.phase == .headers)
+        let elapsed = headers.elapsed()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(headers.elapsed() > elapsed + 0.2)
+        #expect(headers.firstText == nil)
+        #expect(events.count == 2)
+        #expect(server.requests == 1)
+        let start = ContinuousClock.now
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("截断流不应成功")
+        } catch {
+            #expect(error is CancellationError || (error as? URLError)?.code == .cancelled)
+        }
+        #expect(start.duration(to: .now) < .seconds(1))
+        #expect(events.last?.phase == .cancelled)
+        #expect(events.last?.running == false)
+    }
+}
+
+extension NetworkTests {
+    @Test("主脑、快筛和复核可共用或独立配置，前置脚本不产生 HTTP 请求", arguments: [true, false])
+    func twoRoutes(shared: Bool) async throws {
+        func response(_ key: String) -> String {
+            let body = #"{"choices":[{"message":{"content":"\#(key)"},"finish_reason":"stop"}]}"#
+            return
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                + body
+        }
+        let main = try LocalHTTP()
+        let one = try LocalHTTP()
+        let two = try LocalHTTP()
+        defer {
+            main.stop()
+            one.stop()
+            two.stop()
+        }
+        let original = try await main.start(reply: response("构建中"))
+        let first = try await one.start(reply: response("escalate"), second: response("contradicted"))
+        let second = try await two.start(reply: response("contradicted"))
+        let input = DecisionInput(task: "盯着构建", evidence: "构建中", answer: "正在构建")
+        var checks = [HTTPActivity]()
+        let routeA = try Endpoint(first.endpoint.base.absoluteString, model: "fast")
+        let routeB = try Endpoint(second.endpoint.base.absoluteString, model: "careful")
+        let planner = ModelClient(endpoint: original.endpoint) { checks.append($0) }
+        let fast = ModelClient(endpoint: routeA) { checks.append($0) }
+        let judge = ModelClient(endpoint: shared ? routeA : routeB) { checks.append($0) }
+        let result = try await planner.run(Prompt(system: "测试", input: "进度"))
+        #expect(input.scriptIssue(current: WindowSnapshot(result.text, at: 0)) == nil)
+        let quick = try await fast.decide(input, api: .chat, layer: .screen)
+        #expect(quick == .escalate)
+        let verdict = try await judge.decide(input, api: .chat)
+        #expect(verdict == .contradicted)
+        let request = "POST /v1/chat/completions HTTP/1.1"
+        #expect(main.paths == [request])
+        #expect(one.paths == (shared ? [request, request] : [request]))
+        #expect(two.paths == (shared ? [] : [request]))
+        let completed = checks.filter { !$0.running }
+        #expect(completed.map(\.model) == [original.endpoint.model, "fast", shared ? "fast" : "careful"])
+        #expect(completed.map(\.layer) == [nil, .screen, .review])
+        #expect(Set(completed.map(\.id)).count == 3)
+    }
+
+    @Test("快筛和复核各自校验选项、平票和拒收跨层标记")
+    func decisionProtocol() throws {
+        let old = """
+            {"model":"judge","answers":{"grounding":{"type":"choice","choice":"clear",
+            "probabilities":{"clear":0.9,"escalate":0.1}}}}
+            """
+        #expect(throws: ModelError.invalidReply) { try JEV.parse(Data(old.utf8), model: "judge") }
+        #expect(try JEV.parse(Data(old.utf8), model: "judge", layer: .screen) == .clear)
+        let tie = old.replacingOccurrences(of: "0.9", with: "0.5").replacingOccurrences(of: "0.1", with: "0.5")
+        #expect(try JEV.parse(Data(tie.utf8), model: "judge", layer: .screen) == .escalate)
+        let body = try JEV.body(
+            model: "fast", input: DecisionInput(task: "t", evidence: "e", answer: "a"), layer: .screen)
+        let json = String(decoding: body, as: UTF8.self)
+        #expect(json.contains("escalate") && !json.contains("contradicted"))
+    }
+}
+
+extension NetworkTests {
+    @Test("HTTP 200 但判断格式不合法时，小窗保留状态码并显示失败")
+    func invalidDecisionStatus() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let body = #"{"choices":[{"message":{"content":"clear"},"finish_reason":"stop"}]}"#
+        let base = try await server.start(
+            reply:
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                + body)
+        var phases = [HTTPActivity]()
+        let judge = ModelClient(endpoint: base.endpoint) { phases.append($0) }
+        let input = DecisionInput(task: "核对进度", evidence: "处理中", answer: "已结束")
+        do {
+            _ = try await judge.decide(input, api: .chat)
+            Issue.record("用快筛回答冒充复核")
+        } catch let error as ModelError {
+            #expect(error == .invalidReply)
+        }
+        #expect(phases.last?.code == 200)
+        #expect(phases.last?.phase == .failed)
+        #expect(phases.last?.layer == .review)
+    }
+}
+
+extension NetworkTests {
+    @Test("观察流中的伪工具标签不闪现在卡片，不写入回答，也不能伪造判断通过")
+    func spuriousToolText() async throws {
+        actor Views {
+            var values = [String]()
+            func add(_ value: String) { values.append(value) }
+        }
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        func response(_ lead: String) -> String {
+            let body = """
+                data: {"choices":[{"delta":{"content":"\(lead)<too"}}]}
+
+                data: {"choices":[{"delta":{"content":"l_call>\\n<function=observe>\\n</function>\\n</tool_call>"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+                """
+            return
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                + body
+        }
+        let client = try await server.start(reply: response("等待内容。"), second: response("clear"))
+        let views = Views()
+        let result = try await client.run(Prompt(system: "只读观察", input: "加载中")) { await views.add($0) }
+        #expect(result.text == "等待内容。")
+        struct SamplePage: SampleSource {
+            func sample() -> Sample {
+                Sample(
+                    observation: WindowSnapshot("加载中", at: ProcessInfo.processInfo.systemUptime), window: "本机测试",
+                    readTime: 0)
+            }
+            func stop() {}
+        }
+        let observer = Monitor()
+        defer { observer.stop() }
+        observer.start(Mission("观察", feedback: .continuous), source: SamplePage(), scriptEnabled: true) { _, _ in
+            result
+        }
+        let limit = ContinuousClock.now + .seconds(2)
+        while observer.turns.isEmpty, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(15)) }
+        let turn = try #require(observer.turns.last)
+        #expect(turn.answer.contains("<tool_call>") && turn.answer.contains("</tool_call>"))
+        #expect(turn.result == "等待内容。" && turn.script == "通过")
+        #expect(observer.session.messages.map(\.text) == ["等待内容。"])
+        let seen = await views.values
+        #expect(!seen.isEmpty && seen.allSatisfy { $0 == "等待内容。" })
+        do {
+            _ = try await client.decide(
+                DecisionInput(task: "验证", evidence: "等待", answer: "结束"), api: .chat, layer: .screen)
+            Issue.record("带有其他内容的快筛不能视为明确通过")
+        } catch let error as ModelError {
+            #expect(error == .invalidReply)
+        }
+    }
+}
+
+extension NetworkTests {
+    @Test("条件命中和受防护摘要用普通 HTTP 明确分隔判断、标识和正文，内部结构不向用户流出")
+    func structuredObservation() async throws {
+        let samples: [(Feedback, String, String)] = [
+            (.events, #"{"decision":"notify","identifier":"A2","message":"数值更新为 27。"}"#, "@event A2\n数值更新为 27。"),
+            (.events, #"{"decision":"silent","identifier":"","message":"不展示这段解释"}"#, "@silent"),
+            (.continuous, #"{"decision":"check","message":"需要核对。"}"#, "@check\n需要核对。"),
+            (.continuous, #"{"decision":"summary","message":"新的内容。","tools":["action"]}"#, "新的内容。"),
+        ]
+        for (feedback, raw, expected) in samples {
+            var state = Session()
+            state.start(Mission("看新消息", feedback: feedback), at: 0)
+            state.observe(WindowSnapshot("A1", at: 0))
+            let start = state.next(at: 0)
+            state.complete(try #require(start), reply: "@silent", at: 0.1)
+            state.observe(WindowSnapshot("A2 数值 27", at: 1))
+            let next = state.next(at: 2)
+            let job = try #require(next)
+            let p = job.observationPrompt(markFindings: true)
+            let body = try #require(JSONSerialization.jsonObject(with: p.body(model: "local")) as? [String: Any])
+            #expect(body["tools"] == nil && body["response_format"] == nil && body["temperature"] == nil)
+            let delta = try JSONSerialization.data(withJSONObject: [
+                "choices": [["delta": ["content": raw], "finish_reason": "stop"] as [String: Any]]
+            ])
+            let payload = "data: " + String(decoding: delta, as: UTF8.self) + "\n\ndata: [DONE]\n\n"
+            let response =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n"
+                + payload
+            let server = try LocalHTTP()
+            defer { server.stop() }
+            let client = try await server.start(reply: response)
+            let result = try await client.run(p) { _ in Issue.record("结构和未核对的正文不能流进浮窗") }
+            #expect(result.original == raw && result.text == expected)
+            #expect(server.connections.count == 1)
+        }
+    }
+}
+
+extension NetworkTests {
+    @Test(
+        "只为观察判断约束格式，同一地址不支持时退回普通文字，后续不重复试探", arguments: [400, 422], [Prompt.Format.checkedReply, .streamedReply])
+    func schemaCompatibility(code: Int, format: Prompt.Format) async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let unsupported = "HTTP/1.1 \(code) Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let data =
+            #"{"choices":[{"message":{"content":"{\"decision\":\"silent\",\"message\":\"\"}"},"finish_reason":"stop"}]}"#
+        let response =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(data.utf8.count)\r\nConnection: close\r\n\r\n"
+            + data
+        let client = try await server.start(reply: unsupported, second: response)
+        let p = Prompt(system: "观察", input: "展示材料", format: format)
+        let inference = try await client.run(p)
+        #expect(inference.text == "@silent")
+        #expect(server.requests == 2 && server.paths.allSatisfy { $0.contains("/v1/chat/completions") })
+        // The fixture replies with 400/422 again to a third request. It must not cause another retry.
+        do {
+            _ = try await client.run(p)
+            Issue.record("第三个请求应当直接返回接口错误")
+        } catch let e as ModelError { #expect(e == .http(code)) }
+        #expect(server.requests == 3)
+    }
+}
+
+extension NetworkTests {
+    @Test("只读快筛和复核按本层选项限制回复，拒收多字段、串层和附加解释")
+    func strictReviewResponse() async throws {
+        let cases: [(DecisionLayer, String, Review?)] = [
+            (.screen, #"{"verdict":"escalate"}"#, .escalate),
+            (.screen, #"{"verdict":"supported"}"#, nil),
+            (.review, #"{"verdict": "supported"}"#, .supported),
+            (.review, #"{"verdict":"clear"}"#, nil),
+            (.review, #"{"verdict":"supported","verdict":"contradicted"}"#, nil),
+            (.review, #"{"verdict":"supported","extra":"unused"}"#, nil),
+            (.review, "supported\n\n理由如下", nil),
+        ]
+        for (layer, raw, expected) in cases {
+            let server = try LocalHTTP()
+            defer { server.stop() }
+            let data = try JSONSerialization.data(withJSONObject: [
+                "choices": [["message": ["content": raw], "finish_reason": "stop"] as [String: Any]]
+            ])
+            let client = try await server.start(
+                reply:
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n"
+                    + String(decoding: data, as: UTF8.self))
+            let input = DecisionInput(task: "留意读数", evidence: "气温 15 度", answer: "15 度")
+            do {
+                let result = try await client.decide(input, api: .chat, layer: layer)
+                #expect(result == expected)
+            } catch let e as ModelError { #expect(e == .invalidReply && expected == nil) }
+            #expect(server.requests == 1)
+        }
+    }
+
+    @Test("不支持复核格式约束的服务只回退到原模型，原始选项仍需精确匹配", arguments: [400, 422])
+    func reviewFormatFallback(_ code: Int) async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let raw = #"{"choices":[{"message":{"content":"supported"},"finish_reason":"stop"}]}"#
+        let client = try await server.start(
+            reply: "HTTP/1.1 \(code) Invalid\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            second:
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(raw.utf8.count)\r\nConnection: close\r\n\r\n"
+                + raw)
+        let sample = DecisionInput(task: "检查", evidence: "新读数 2", answer: "2")
+        let result = try await client.decide(sample, api: .chat)
+        #expect(result == .supported && server.requests == 2)
+        do {
+            _ = try await client.decide(sample, api: .chat)
+            Issue.record("已回退的接口不应再次探测")
+        } catch let e as ModelError { #expect(e == .http(code)) }
+        #expect(server.requests == 3)
+    }
+}
+
+extension NetworkTests {
+    @Test("普通持续变化只流出已明确为摘要的消息正文，静默、复核标记和协议字段不做预览")
+    func summaryFragments() async throws {
+        var session = Session()
+        session.start(Mission("说明变化", feedback: .continuous), at: 0)
+        session.observe(WindowSnapshot("水位 2 米", at: 0))
+        let first = session.next(at: 0)
+        session.complete(try #require(first), reply: "开始", at: 0.2)
+        session.observe(WindowSnapshot("水位 3 米", at: 1))
+        let changed = session.next(at: 1)
+        let job = try #require(changed)
+        let plain = job.prompt
+        let guarded = job.observationPrompt(markFindings: true)
+        #expect(plain.system == guarded.system && plain.input == guarded.input)
+        #expect(plain.isObservationDecision)
+        let request = try #require(
+            JSONSerialization.jsonObject(with: plain.body(model: "local", constrainDecision: true))
+                as? [String: Any])
+        #expect(request["response_format"] != nil && request["tools"] == nil)
+        let answer = "水位 \"甲\"\n3 米"
+        for (parts, expected, preview) in [
+            (
+                [#"{"decision":"summary","#, #""message":""#, "水位 ", "\\", #""甲\""#, #"\n"#, "3 米", #""}"#],
+                answer, true
+            ),
+            ([#"{"decision":"silent","message":""#, "不应出现", #""}"#], "@silent", false),
+            ([#"{"decision":"check","message":""#, "待核对", #""}"#], "@check\n待核对", false),
+            ([#"{"message":""#, "次序不同", #"","decision":"summary"}"#], "次序不同", false),
+        ] {
+            let server = try LocalHTTP()
+            defer { server.stop() }
+            var data = ""
+            for (index, fragment) in parts.enumerated() {
+                var choice: [String: Any] = ["delta": ["content": fragment]]
+                if index == parts.count - 1 { choice["finish_reason"] = "stop" }
+                let json = try JSONSerialization.data(withJSONObject: ["choices": [choice]])
+                data += "data: " + String(decoding: json, as: UTF8.self) + "\n\n"
+            }
+            data += "data: [DONE]\n\n"
+            let client = try await server.start(
+                reply:
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(data.utf8.count)\r\nConnection: close\r\n\r\n"
+                    + data)
+            let output = AsyncStream<String>.makeStream()
+            let result = try await client.run(plain) { text in output.continuation.yield(text) }
+            output.continuation.finish()
+            var drafts = [String]()
+            for await value in output.stream { drafts.append(value) }
+            #expect(result.original == parts.joined() && result.text == expected)
+            #expect(server.requests == 1)
+            if preview {
+                #expect(drafts.count >= 2 && drafts.last == answer && drafts.allSatisfy { answer.hasPrefix($0) })
+            } else {
+                #expect(drafts.isEmpty)
+            }
+        }
+    }
+}

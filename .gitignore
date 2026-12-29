@@ -1,0 +1,33 @@
+.build/
+.swiftpm/
+.DS_Store
+DerivedData/
+*.xcuserstate
+xcuserdata/
+dist/
+
+# Local design notes and field reports can include real observation sessions.
+/docs/desktop-validation.md
+/docs/development-plan.md
+/docs/engine-scheduling.md
+/docs/live-monitoring.md
+/docs/live-validation.md
+/docs/observation-audit.md
+/docs/observation-continuity.md
+/docs/observation-memory.md
+/docs/observation-rounds.md
+/docs/observation-skip-validation.md
+/docs/reminder-delivery.md
+/docs/research.md
+/docs/universal-validation.md
+/docs/verification.md
+
+# Keep test exports and local signing material out of the source archive.
+*.xcresult/
+*.dSYM/
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+.env
+.env.local

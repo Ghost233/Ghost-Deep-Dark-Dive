@@ -1,0 +1,419 @@
+import DiveCore
+import DiveMac
+import SwiftUI
+
+struct OptionsView: View {
+    @Bindable var desk: Desk
+    private var desktop: Bool { desk.scope == .desktop && !desk.mode.isBackground }
+
+    var body: some View {
+        Picker("设置", selection: $desk.page) {
+            ForEach(SettingsPage.allCases, id: \.self) { page in
+                Text(page.rawValue).tag(page)
+            }
+        }.pickerStyle(.segmented).labelsHidden()
+        if !desk.issue.isEmpty { Text(desk.issue).foregroundStyle(.orange) }
+        if desk.monitor.active {
+            Text("更改设置会暂停当前任务。").font(.callout).foregroundStyle(.secondary)
+        }
+        switch desk.page {
+        case .model: modelOptions
+        case .defense: defenseOptions
+        case .access: accessOptions
+        }
+        Button {
+            desk.refresh()
+            desk.issue = ""
+            desk.settings = false
+        } label: {
+            Text("返回任务").frame(maxWidth: .infinity)
+        }.controlSize(.large)
+    }
+
+    @ViewBuilder private var modelOptions: some View {
+        ModelConnection(desk: desk, title: "主脑 · 观察与规划")
+        HStack {
+            Label("生成设置", systemImage: "slider.horizontal.3").font(.headline)
+            Spacer()
+            Button("恢复默认") {
+                let defaults = ModelSettings()
+                desk.modelSettings.effort = defaults.effort
+                desk.modelSettings.thinkingBudget = defaults.thinkingBudget
+                desk.modelSettings.maxTokens = defaults.maxTokens
+            }.buttonStyle(.link).font(.callout)
+        }
+        VStack(spacing: 9) {
+            row("思考强度") {
+                Picker("思考强度", selection: $desk.modelSettings.effort) {
+                    ForEach(ModelSettings.Effort.allCases, id: \.self) { level in
+                        Text(
+                            level == .server
+                                ? level.label : level == .none ? "关闭 · 直接回答" : "\(level.label) · \(level.rawValue)"
+                        ).tag(level)
+                    }
+                }
+            }
+            Divider()
+            row("思考上限") {
+                if desk.modelSettings.effort == .server {
+                    Text("由接口决定").font(.callout).foregroundStyle(.secondary).padding(.trailing, 8)
+                } else if desk.modelSettings.effort == .none {
+                    Text("0 token").font(.callout).foregroundStyle(.secondary).padding(.trailing, 8)
+                } else {
+                    Picker("思考上限", selection: $desk.modelSettings.thinkingBudget) {
+                        ForEach([32, 48, 64, 128, 256, 512, 1024, 2048], id: \.self) { n in
+                            if n <= desk.modelSettings.maxTokens - 128 { Text("\(n) token").tag(n) }
+                        }
+                    }
+                }
+            }
+            Divider()
+            row("生成总上限") {
+                Picker("生成总上限", selection: $desk.modelSettings.maxTokens) {
+                    ForEach([256, 512, 1024, 2048, 4096], id: \.self) { n in Text("\(n) token").tag(n) }
+                }.onChange(of: desk.modelSettings.maxTokens) {
+                    desk.modelSettings.thinkingBudget = min(
+                        desk.modelSettings.thinkingBudget, desk.modelSettings.maxTokens / 2)
+                }
+            }
+        }.padding(11).well()
+        Text(
+            desk.modelSettings.effort == .server
+                ? "只发送标准对话参数，适合不支持思考控制的接口。"
+                : desk.modelSettings.effort == .none
+                    ? "关闭思考后直接回答。点“测试主脑”查看实际用量。"
+                    : "思考计入生成总量，至少给正文预留 128 token。强度由模型模板解释。"
+        )
+        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var defenseOptions: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(checkOrder).font(.callout.weight(.medium))
+            Text("只读观察中，未通过的内容仅存入逐轮回看，观察继续。操作有风险时暂停并说明原因。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label("前置 · 内置脚本", systemImage: "shield.checkered").font(.headline)
+                Spacer()
+                Toggle("启用前置脚本", isOn: $desk.decisions.scriptEnabled)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            Text(scriptHint)
+                .font(.caption).foregroundStyle(desk.decisions.scriptEnabled ? Color.secondary : .orange)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 14) {
+                Button {
+                    desk.scriptPage = .source
+                } label: {
+                    Label("查看脚本", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+                Button {
+                    desk.scriptPage = .cases
+                } label: {
+                    Label("测试用例 · \(ScriptExample.examples.count)", systemImage: "checklist")
+                }
+            }.buttonStyle(.link)
+            Text("用例使用模拟数据，可在运行前查看输入和预期结果。")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(11).well()
+        if desk.decisions.screen.enabled || desk.decisions.review.enabled {
+            let planner = try? Endpoint(desk.address, model: desk.model)
+            let shared = planner.flatMap { desk.decisions.sharedImageEndpoint(for: $0) } != nil
+            Label(
+                shared ? "只读核对可复用主脑已读取的画面。" : "防护只核对文字。看图核对需各层共用主脑的兼容对话接口和模型。",
+                systemImage: shared ? "photo" : "text.alignleft"
+            )
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        DecisionCard(desk: desk, route: $desk.decisions.screen, layer: .screen)
+        DecisionCard(desk: desk, route: $desk.decisions.review, layer: .review)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Magpie · group/jev", systemImage: "lock.fill")
+                Spacer()
+                Button("测试固定样例", action: desk.checkGroup).controlSize(.small)
+                    .disabled(desk.checking || desk.monitor.active)
+            }
+            if !desk.connection.isEmpty {
+                Text(desk.connection).font(.caption)
+            }
+            Text("此分组会转到云端。仅可手动测试虚构样例，不接收真实任务或画面。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(11).well()
+    }
+
+    private var checkOrder: String {
+        var steps = ["主脑提议"]
+        if desk.decisions.scriptEnabled { steps.append("脚本") }
+        if desk.decisions.screen.enabled { steps.append("快筛") }
+        if desk.decisions.review.enabled { steps.append(desk.decisions.screen.enabled ? "按需复核" : "复核") }
+        steps.append("发布或执行")
+        return steps.joined(separator: " → ")
+    }
+
+    private var scriptHint: String {
+        if desk.decisions.scriptEnabled { return "脚本检查数值冲突、完成依据和操作范围。原答被拦后，只单独检查仍有依据的部分。可用前后两次取样测试。" }
+        if desk.decisions.screen.enabled { return "已跳过脚本。重要提议直接进入第一层快筛。" }
+        if desk.decisions.review.enabled { return "已跳过脚本和快筛。重要提议直接进入第二层复核。" }
+        return "三项检查都已关闭。窗口、权限和操作范围限制仍然有效。"
+    }
+
+    private func row<Content: View>(_ name: String, @ViewBuilder control: () -> Content) -> some View {
+        HStack {
+            Text(name)
+            Spacer()
+            control().labelsHidden().frame(width: 170, alignment: .trailing)
+        }.frame(minHeight: 23)
+    }
+
+    @ViewBuilder private var accessOptions: some View {
+        Text("读取方式").font(.headline)
+        Picker("读取方式", selection: $desk.reading) {
+            ForEach(ReadMode.allCases, id: \.self) { value in
+                Text(value.rawValue).tag(value).disabled(desktop && value == .ax)
+            }
+        }.pickerStyle(.segmented).labelsHidden()
+        Text(explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        HStack {
+            Text("系统权限").font(.headline)
+            Spacer()
+            Button("重新检查") {
+                desk.refresh()
+                desk.issue = desk.permissionHint ?? ""
+            }.buttonStyle(.link)
+        }
+        VStack(spacing: 9) {
+            access(
+                "屏幕录制", enabled: desk.canReadPixels, required: desk.needsScreen, symbol: "display",
+                pane: "ScreenCapture", request: Permissions.requestScreen)
+            Divider()
+            access(
+                "辅助功能（设备控制）", enabled: desk.canReadAX, required: desk.mode.acts || desk.reading == .ax,
+                symbol: "accessibility", pane: "Accessibility"
+            ) {
+                _ = Permissions.permitsAX(desk.selected, prompt: true)
+            }
+            if desk.mode.acts {
+                Divider()
+                access(
+                    "输入监控", enabled: desk.canInterrupt, required: true, symbol: "hand.raised",
+                    pane: "ListenEvent"
+                ) { _ = CGRequestListenEventAccess() }
+                if !desk.canPost {
+                    Text("方向键还需要系统允许控制电脑。只按已核验的导航按钮时无需方向键。")
+                        .foregroundStyle(.secondary).font(.caption)
+                }
+            }
+        }.padding(11).well()
+        Text("这里显示当前应用实际获得的权限。如果系统开关已打开，请退出后重开应用，再点“重新检查”。")
+            .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 7) {
+            Toggle(isOn: $desk.experimentalControls) {
+                Label("实验性操作", systemImage: "hand.raised.fill").font(.headline)
+            }.toggleStyle(.switch).tint(.operation)
+            Text("仅本次运行有效。开启后仍需选择操作模式并手动开始。方向键和导航按钮会改变目标状态，请只用测试窗口。")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text("按 Esc 暂停。关闭开关会停止操作，退出后恢复只读。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(11).well()
+    }
+
+    private var explanation: String {
+        switch desk.reading {
+        case .automatic:
+            desktop ? "只看桌面上可见的画面。优先本地识字，读不到时再传图。" : "优先读取辅助功能文字，正文不足时用窗口截图和本地识字。"
+        case .ax: "仅读取目标应用提供的辅助功能信息，不截图。"
+        case .visual: desktop ? "将每个显示器的可见画面交给本地模型，适合图表和布局。" : "将目标窗口的画面和辅助功能文字一起交给本地模型。"
+        }
+    }
+
+    private func access(
+        _ title: String, enabled: Bool, required: Bool, symbol: String, pane: String,
+        request: @escaping () -> Void
+    ) -> some View {
+        HStack {
+            Label(title, systemImage: symbol)
+            if !required { Text("可选").font(.caption).foregroundStyle(.tertiary) }
+            Spacer()
+            if enabled {
+                Label("已允许", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button("申请") {
+                    request()
+                    desk.refresh()
+                }.controlSize(.small)
+                Button("打开设置") {
+                    if let url = URL(
+                        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane)
+                    {
+                        NSWorkspace.shared.open(url)
+                    }
+                }.buttonStyle(.link).font(.caption)
+            }
+        }
+    }
+}
+
+private struct DecisionCard: View {
+    @Bindable var desk: Desk
+    @Binding var route: DecisionRoute
+    let layer: DecisionLayer
+    @State private var names: [String] = []
+    @State private var loading = false
+    @State private var note = ""
+
+    private var name: String { layer == .screen ? "快筛" : "复核" }
+    private var testing: Bool { desk.testingLayer == layer }
+    private var hint: String {
+        if layer == .screen {
+            if !route.enabled {
+                return desk.decisions.review.enabled ? "快筛已关。重要提议直接复核。" : "两层模型均未启用。可复制主脑配置或单独选择本机模型。"
+            }
+            return desk.decisions.review.enabled
+                ? "有疑点或快筛失败时交给第二层。无疑点的普通事实直接发布。"
+                : "复核未开启。需复核的观察结果不会显示，需复核的操作会暂停。"
+        }
+        if !route.enabled { return "未启用独立复核。" }
+        return "核对疑点、操作和完成声明。证据不足、存在矛盾或复核失败时不放行。"
+    }
+    private var valid: Bool { (try? route.endpoint()) != nil }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Label(
+                    layer == .screen ? "第一层 · 模型快筛" : "第二层 · 模型复核",
+                    systemImage: layer == .screen ? "bolt.shield" : "checkmark.shield"
+                ).font(.headline)
+                Spacer()
+                Button(testing ? "取消" : "测试\(name)") {
+                    if testing { desk.cancelCheck() } else { desk.checkDecision(layer) }
+                }.controlSize(.small)
+                    .disabled(!testing && (!valid || desk.monitor.active || desk.checking))
+                    .help("单独用虚构样例测试\(name)接口，不读取真实画面。")
+                Toggle("启用\(layer.rawValue)", isOn: $route.enabled).labelsHidden().toggleStyle(.switch)
+                    .controlSize(.small).disabled(!valid && !route.enabled)
+            }
+            Text(hint)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup("测试内容") {
+                Text(
+                    "模拟指令 · \(Desk.testClaim.task)\n可见文字 · \(Desk.testClaim.evidence)\n提议 · \(Desk.testClaim.answer)\n预期 · \(layer == .screen ? "escalate，转交复核" : "contradicted，与证据矛盾")"
+                )
+                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }.font(.caption)
+            HStack {
+                Picker("\(name)协议", selection: $route.api) {
+                    ForEach(DecisionRoute.API.allCases, id: \.self) { api in
+                        Text(api.rawValue).tag(api)
+                    }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
+                if route.api == .chat {
+                    Toggle("关闭思考", isOn: $route.disableThinking).toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .accessibilityLabel("\(name)关闭思考")
+                        .help("请求直接返回判断。若接口不支持思考参数，取消勾选以使用标准对话。")
+                }
+                Spacer()
+                Button("复制主脑配置") {
+                    let keep = route.enabled
+                    route = DecisionRoute(address: desk.address)
+                    route.model = desk.model
+                    route.disableThinking = desk.modelSettings.effort != .server
+                    route.enabled = keep
+                }.buttonStyle(.link).font(.callout)
+                    .help("复制主脑接口和模型名，保留当前\(name)开关。")
+            }
+            Grid(alignment: .leading, verticalSpacing: 6) {
+                GridRow {
+                    Text("接口")
+                    TextField(Endpoint.defaultAddress, text: $route.address)
+                        .accessibilityLabel("\(name)接口")
+                }
+                GridRow {
+                    Text("模型")
+                    HStack(spacing: 6) {
+                        TextField(route.api == .jev ? "本机决策模型名" : "本机对话模型名", text: $route.model)
+                            .accessibilityLabel("\(name)模型名")
+                        Menu {
+                            Button("刷新模型列表") { loading = true }
+                            if !names.isEmpty { Divider() }
+                            ForEach(names, id: \.self) { name in
+                                Button(name) { route.model = name }
+                            }
+                        } label: {
+                            Image(systemName: loading ? "hourglass" : "list.bullet")
+                        }.menuStyle(.borderlessButton).fixedSize().disabled(loading)
+                            .accessibilityLabel("\(name)模型列表")
+                    }
+                }
+            }.textFieldStyle(.roundedBorder)
+            if route.enabled && !valid {
+                Text("请输入合法的本机接口和模型名。").font(.caption).foregroundStyle(.orange)
+            } else if let result = desk.results[layer] {
+                Text(result).font(.caption.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
+            } else if !note.isEmpty {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(11).well()
+            .onChange(of: route.address) { clearList() }
+            .onChange(of: route.api) { clearList() }
+            .task(id: loading) {
+                guard loading else { return }
+                defer { if !Task.isCancelled { loading = false } }
+                do {
+                    let client = try ModelClient(endpoint: Endpoint(route.address))
+                    let list = try await client.decisionModels(api: route.api)
+                    try Task.checkCancellation()
+                    names = list
+                    note = list.isEmpty ? "未找到可选的本机模型。" : "已找到 \(list.count) 个模型，点列表选择。"
+                } catch {
+                    if !Task.isCancelled {
+                        names = []
+                        note = "未能读取模型列表，请检查接口。"
+                    }
+                }
+            }
+    }
+
+    private func clearList() {
+        loading = false
+        names = []
+        note = ""
+    }
+}
+
+struct ModelConnection: View {
+    @Bindable var desk: Desk
+    let title: String
+
+    var body: some View {
+        HStack {
+            Label(title, systemImage: "desktopcomputer").font(.headline)
+            Spacer()
+            Button(desk.checking ? "取消测试" : "测试主脑") {
+                if desk.checking { desk.cancelCheck() } else { desk.checkModel() }
+            }.disabled(desk.monitor.active).controlSize(.small)
+                .help("只用示例文字测试主脑，不读取屏幕或调用防护模型。")
+        }
+        Text("测试仅发送虚构样例“\(Desk.testPrompt.input)”，预期原样返回。")
+            .font(.caption).foregroundStyle(.secondary)
+        Grid(alignment: .leading, verticalSpacing: 8) {
+            GridRow {
+                Text("接口")
+                TextField(Endpoint.defaultAddress, text: $desk.address).accessibilityLabel("主脑接口")
+            }
+            GridRow {
+                Text("模型")
+                TextField(Endpoint.defaultModel, text: $desk.model).accessibilityLabel("主脑模型名")
+            }
+        }.textFieldStyle(.roundedBorder)
+        if !desk.connection.isEmpty {
+            HStack(spacing: 7) {
+                if desk.checking { ProgressView().controlSize(.small) }
+                Text(desk.connection).font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}

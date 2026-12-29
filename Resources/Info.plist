@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Deep Dark Dive</string>
+    <key>CFBundleDisplayName</key><string>Deep Dark Dive</string>
+    <key>CFBundleIdentifier</key><string>com.ghost233.DeepDarkDive</string>
+    <key>CFBundleExecutable</key><string>DeepDarkDive</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>读取目标窗口文字与结构。仅在你启动操作模式后按已核对的导航按钮或方向键。</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>操作期间检测手动接管和 Esc 暂停，不记录按键内容。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>按你的选择读取各显示器可见画面、指定应用或单个窗口。在本机识别，不录音或保存截图。</string>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
