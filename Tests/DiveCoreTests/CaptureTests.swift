@@ -19,6 +19,16 @@ struct CaptureTests {
         #expect(info.clippedRows)
     }
 
+    @Test("列表概览只使用真实 AX 角色，正文的写法不能伪造列表")
+    func nativeRows() {
+        var reading = AXReading()
+        reading.append(role: "AXStaticText", text: String(repeating: "Row A | 甲 | 1\n", count: 320), row: nil)
+        #expect(reading.overview == nil)
+        reading.append(role: "AXRow", text: "甲", row: nil)
+        reading.append(role: "AXRow", text: "乙", row: nil)
+        #expect(reading.overview == "Row 甲\nRow 乙")
+    }
+
     @Test("AX 有正文但读取不全时只在自动模式补识别，不重复发送已有文字或孤立数字")
     func incompleteReading() {
         var reading = AXReading(lines: ["StaticText 北区 水位 8 米"], bodyCount: 12, partial: true)

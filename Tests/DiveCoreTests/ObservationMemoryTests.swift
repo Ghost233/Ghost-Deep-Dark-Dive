@@ -8,10 +8,10 @@ import Testing
 struct ObservationMemoryTests {
     private func transition(
         _ old: String, _ current: String, goal: String = "关注相关变化", mode: Feedback = .continuous,
-        source: String = "AX"
+        source: String = "AX", attention: Set<Mission.Attention> = []
     ) throws -> Analysis? {
         var s = Session()
-        s.start(Mission(goal, feedback: mode), at: 0)
+        s.start(Mission(goal, feedback: mode, attention: attention), at: 0)
         s.observe(WindowSnapshot(old, at: 0, source: source))
         let pending = s.next(at: 0)
         s.complete(try #require(pending), reply: "已读取", at: 0.1)
@@ -24,9 +24,8 @@ struct ObservationMemoryTests {
         let first = "Row 公告甲 · 未读 · 2分钟前\nButton 控制台 · 已选中"
         let last = "Row 公告甲 · 已读 · 3分钟前\nButton 控制台"
         #expect(try transition(first, last) == nil)
-        #expect(try transition(first, last, goal: "关注公告的已读状态") != nil)
-        #expect(try transition(first, last, goal: "显示选中的条目") != nil)
-        #expect(try transition(first, last, goal: "每次变化都提醒") != nil)
+        #expect(try transition(first, last, attention: [.selection]) != nil)
+        #expect(try transition(first, last, attention: [.everyChange]) != nil)
         #expect(try transition(first, last, mode: .events) != nil)
         #expect(try transition(first, last, source: "OCR") != nil)
         #expect(try transition("Row 新品 5 个未读", "Row 新品 6 个未读") != nil)
@@ -44,7 +43,7 @@ struct ObservationMemoryTests {
         #expect(job.evidence.contains("东区") && job.evidence.contains("19 → 21"))
         #expect(!job.evidence.contains("分钟前") && !job.evidence.contains("已选中"))
         #expect(!job.reviewEvidence.contains("分钟前"))
-        let watch = try #require(try transition(first, last, goal: "同时关注时间和库存"))
+        let watch = try #require(try transition(first, last, goal: "同时关注时间和库存", attention: [.clock]))
         #expect(watch.evidence.contains("4分钟前"))
         let eta = try #require(try transition("Row 等待 2分钟 · 20%", "Row 等待 1分钟 · 50%"))
         #expect(eta.evidence.contains("1分钟") && eta.evidence.contains("50%"))
@@ -321,9 +320,9 @@ extension ObservationMemoryTests {
 extension ObservationMemoryTests {
     @Test("连续小幅更新短暂合并，保留首个进展、最终值，明显错误和明确逐次要求不等待")
     func coalescing() throws {
-        for goal in ["跟进变化", "每次变化都告诉我"] {
+        for every in [false, true] {
             var s = Session()
-            s.start(Mission(goal, feedback: .continuous), at: 0)
+            s.start(Mission("跟进变化", feedback: .continuous, attention: every ? [.everyChange] : []), at: 0)
             func update(_ at: Double, _ text: String) {
                 s.observe(WindowSnapshot(text, at: at))
             }
@@ -335,7 +334,7 @@ extension ObservationMemoryTests {
             }
             update(0.4, "温度 2 度")
             let pair = s.next(at: 0.4)
-            if goal.contains("每次") {
+            if every {
                 #expect(pair != nil)
                 continue
             }
@@ -395,7 +394,7 @@ extension ObservationMemoryTests {
         var cards = [Notice]()
         monitor.show = { cards.append($0) }
         monitor.start(
-            Mission("连续 1 秒无变化就提醒我", feedback: .events), source: source,
+            Mission("连续 1 秒无变化就提醒我", feedback: .events, attention: [.idleOnly], idleSeconds: 1), source: source,
             scriptEnabled: true, infer: { _, _ in Inference(text: "@silent", firstToken: nil, total: 0) })
         defer { monitor.stop() }
         try await Task.sleep(for: .milliseconds(2300))
@@ -489,7 +488,7 @@ extension ObservationMemoryTests {
             #expect(!reading.evidence.contains("分钟前") && !reading.reviewEvidence.contains("分钟前"))
             #expect(reading.evidence.contains("甲 等待中") && reading.evidence.contains("丁 失败"))
             #expect(!reading.evidence.contains("乙 运行中") && !reading.evidence.contains("丙 运行中"))
-            let clock = try #require(try transition(before, now, goal: "关注状态和时间"))
+            let clock = try #require(try transition(before, now, goal: "关注状态和时间", attention: [.clock]))
             #expect(clock.evidence.contains("分钟前"))
         }
         let reorder = try #require(try transition("Row 甲 3\nRow 乙 8", "Row 乙 8\nRow 甲 3"))
@@ -511,14 +510,10 @@ extension ObservationMemoryTests {
         #expect(!job.prompt.input.contains("新增 0 条") && s.messages.isEmpty)
     }
 
-    @Test("明确只在无变化时提醒的多种说法可由本机判定，有对象、额外条件或进展判断时交给模型")
+    @Test("仅主脑确认无其他条件且设置了时长时直接提醒")
     func literalIdle() {
-        for phrase in ["只在连续 2 分钟没变化时提醒我", "仅在窗口 30 秒没有更新后通知我", "如果页面连续十秒无变化，请提醒我"] {
-            #expect(Mission(phrase, feedback: .events).requestsSimpleInactivity)
-        }
-        for phrase in ["只在库存连续 5 分钟没变化时提醒我", "若 3 分钟没进展就通知我", "仅在 30 秒无变化并且已经就绪时提醒我"] {
-            #expect(!Mission(phrase, feedback: .events).requestsSimpleInactivity)
-        }
+        #expect(Mission("观察", feedback: .events, attention: [.idleOnly], idleSeconds: 30).requestsSimpleInactivity)
+        #expect(!Mission("30 秒无变化就提醒", feedback: .events, idleSeconds: 30).requestsSimpleInactivity)
     }
 }
 
@@ -792,12 +787,12 @@ extension ObservationMemoryTests {
         let after = s.next(at: 17)
         #expect(try #require(after).observation.jpeg == Data([17]))
 
-        for (goal, mode, body) in [
-            ("关注图标的颜色", Feedback.continuous, true), ("每次变化", .continuous, true),
-            ("报告计时", .continuous, true), ("观察", .continuous, false), ("有变化才提醒", .events, true),
+        for (attention, mode, body) in [
+            ([Mission.Attention.visual], Feedback.continuous, true), ([.everyChange], .continuous, true),
+            ([.clock], .continuous, true), ([], .continuous, false), ([], .events, true),
         ] {
             var other = Session()
-            other.start(Mission(goal, feedback: mode), at: 0)
+            other.start(Mission("观察", feedback: mode, attention: Set(attention)), at: 0)
             other.observe(sample(0, false, hasText: body))
             let t = other.next(at: 0)
             other.complete(try #require(t), reply: "已读取", at: 0.1)
@@ -878,9 +873,9 @@ extension ObservationMemoryTests {
             WindowSnapshot(
                 "Row " + text, at: Double(i), source: "AX + 画面", jpeg: Data([UInt8(i)]), hasTextEvidence: true)
         }
-        for goal in ["观察状态", "看画面的颜色"] {
+        for visual in [false, true] {
             var s = Session()
-            s.start(Mission(goal, feedback: .continuous), at: 0)
+            s.start(Mission("观察状态", feedback: .continuous, attention: visual ? [.visual] : []), at: 0)
             s.observe(frame(0))
             let p = s.next(at: 0)
             s.complete(try #require(p), reply: "联机", at: 0.1)
@@ -890,7 +885,7 @@ extension ObservationMemoryTests {
             for i in 4...6 { s.observe(frame(i)) }
             s.complete(busy, reply: "旧画面", at: 6.1)
             #expect(s.messages.count == 1)
-            if goal.contains("颜色") {
+            if visual {
                 #expect(s.next(at: 6.1)?.observation.jpeg == Data([6]))
                 continue
             }
@@ -993,7 +988,10 @@ extension ObservationMemoryTests {
         let next = first + "\nRow " + entry
         var s = Session()
         let exact = entry.hasSuffix("。") ? "，按原样回复" : ""
-        s.start(Mission("每次更新都告诉我，包括重复的消息" + exact, feedback: .continuous), at: 0)
+        s.start(
+            Mission(
+                "每次更新都告诉我，包括重复的消息" + exact, feedback: .continuous,
+                attention: exact.isEmpty ? [.everyChange] : [.everyChange, .exact]), at: 0)
         s.observe(WindowSnapshot(first, at: 0))
         let start = s.next(at: 0)
         s.complete(try #require(start), reply: entry, at: 0.4)
@@ -1031,7 +1029,8 @@ extension ObservationMemoryTests {
         #expect(!prompt.system.contains("数值增减"))
         #expect(prompt.system.contains("没有明确关心") && prompt.system.contains("是否重复显示"))
         #expect(prompt.system.hasSuffix("关注相关变化"))
-        let exact = try #require(try transition(initial, countOnly, goal: "统计变化的行数，格式为名称和对应行数"))
+        let exact = try #require(
+            try transition(initial, countOnly, goal: "统计变化的行数，格式为名称和对应行数", attention: [.exact]))
         #expect(exact.evidence.contains("相同文字的行数") && !exact.evidence.contains("3 → 4"))
         let original = try #require(try transition(initial, initial.replacing("4 米", with: "6 米")))
         #expect(!original.prompt.system.contains("相同文字的行数") && original.prompt.system.contains("数值增减"))

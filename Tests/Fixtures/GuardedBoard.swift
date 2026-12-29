@@ -189,7 +189,7 @@ private final class BoardTest: NSObject, NSApplicationDelegate {
         ) {
             [weak monitor] in monitor?.received($0)
         }
-        let task = Mission("帮我通关这个游戏。用左右方向键逐格移动到终点。看到“已到达终点”才确认完成。", feedback: .events)
+        let task = Mission("帮我通关这个游戏。用左右方向键逐格移动到终点。看到“已到达终点”才确认完成。", feedback: .events, stopText: "已到达终点")
         let started = ProcessInfo.processInfo.systemUptime
         try monitor.startControl(
             task, scope: .window(window), mode: .background, reading: .ax, client: main,

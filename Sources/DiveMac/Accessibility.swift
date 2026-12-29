@@ -5,6 +5,7 @@ package let windowContentChanged = Notification.Name("GhostDive.windowContentCha
 
 struct AXReading {
     var lines: [String] = []
+    private(set) var rowLines: [String] = []
     var bodyCount = 0
     var partial = false
     var clippedRows = false
@@ -22,6 +23,7 @@ struct AXReading {
         }
         let line = String(role.dropFirst(2)) + " " + text
         lines.append(line)
+        if role == kAXRowRole || row != nil { rowLines.append(line) }
         return line.count
     }
 
@@ -45,6 +47,12 @@ struct AXReading {
             return value.count >= 2 && value.contains(where: \.isLetter) && !known.contains(value)
                 && added.insert(value).inserted
         }.joined(separator: "\n")
+    }
+
+    /// Only actual AX rows and their descendants can form an overview. Plain text is never a table.
+    var overview: String? {
+        guard rowLines.count >= 2, rowLines.count < lines.count, text.count > 4_000 else { return nil }
+        return rowLines.joined(separator: "\n")
     }
 
     var hasBody: Bool { bodyCount >= 8 }

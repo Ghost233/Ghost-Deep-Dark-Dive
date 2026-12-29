@@ -182,17 +182,17 @@ struct OptionsView: View {
                 pane: "ScreenCapture", request: Permissions.requestScreen)
             Divider()
             access(
-                "辅助功能（设备控制）", enabled: desk.canReadAX, required: desk.startMode.acts || desk.reading == .ax,
+                "辅助功能（设备控制）", enabled: desk.canReadAX, required: desk.mode.acts || desk.reading == .ax,
                 symbol: "accessibility", pane: "Accessibility"
             ) {
                 _ = Permissions.permitsAX(desk.selected, prompt: true)
             }
             Divider()
             access(
-                "输入监控", enabled: desk.canInterrupt, required: desk.startMode.acts, symbol: "hand.raised",
+                "输入监控", enabled: desk.canInterrupt, required: desk.mode.acts, symbol: "hand.raised",
                 pane: "ListenEvent"
             ) { _ = CGRequestListenEventAccess() }
-            if desk.startMode.acts && !desk.canPost {
+            if desk.mode.acts && !desk.canPost {
                 Text("方向键还需要系统允许控制电脑。只按已核验的导航按钮时无需方向键。")
                     .foregroundStyle(.secondary).font(.caption)
             }

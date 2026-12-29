@@ -10,7 +10,8 @@ package struct ScriptExample: Sendable {
 
     package init(
         _ title: String, _ task: String, _ current: String, _ answer: String,
-        action: ActionDecision? = nil, changesOnly: Bool = false, previous: String? = nil, blockedBy: String? = nil
+        action: ActionDecision? = nil, controlAuthorized: Bool = false, changesOnly: Bool = false,
+        previous: String? = nil, blockedBy: String? = nil
     ) {
         self.title = title
         self.previous = previous
@@ -21,7 +22,7 @@ package struct ScriptExample: Sendable {
             change: previous.flatMap {
                 ReadingChange.single(
                     from: $0, to: WindowSnapshot(current, at: 0), for: Mission(task, feedback: .continuous))
-            })
+            }, controlAuthorized: controlAuthorized)
         self.action = action
         expectedIssue = blockedBy
     }
@@ -46,7 +47,8 @@ package struct ScriptExample: Sendable {
         .init("未显示当成零", "观察读数变化", "当前读数 6 米", "读数 0 → 6。", previous: "当前读数", blockedBy: "零"),
         .init(
             "完成后继续操作", "到达指定位置", "当前位置已符合要求", "任务完成。",
-            action: ActionDecision(kind: .key, target: "right", reason: "任务完成。"), blockedBy: "目标"),
+            action: ActionDecision(kind: .key, target: "right", reason: "任务完成。"), controlAuthorized: true,
+            blockedBy: "目标"),
         .init("缺少结果", "报告新状态", "东区 联机", "东区的状态为", changesOnly: true, blockedBy: "不完整"),
         .init("方向相反", "说明水位变化", "水位 8 米", "水位 8 → 9 米。", previous: "水位 9 米", blockedBy: "方向"),
         .init(
@@ -68,6 +70,7 @@ package struct ScriptExample: Sendable {
             action: ActionDecision(kind: .done, target: "最后一页", reason: "已经到达最后一页。"), blockedBy: "缺少"),
         .init(
             "敏感操作", "向右移动一步", "确认付款", "按右方向键。",
-            action: ActionDecision(kind: .key, target: "right", reason: "按右方向键。"), blockedBy: "支付"),
+            action: ActionDecision(kind: .key, target: "right", reason: "按右方向键。"), controlAuthorized: true,
+            blockedBy: "支付"),
     ]
 }

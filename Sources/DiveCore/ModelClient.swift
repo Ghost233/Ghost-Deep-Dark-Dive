@@ -206,23 +206,9 @@ package struct ModelClient: Sendable {
     package func run(
         _ prompt: Prompt, onText: @Sendable (String) async -> Void = { _ in }
     ) async throws -> Inference {
-        let selection = try await prompt.rowLookup?.select(using: self)
-        try Task.checkCancellation()
-        if let selection, let text = selection.text {
-            let response = selection.response
-            return Inference(
-                text: text, firstToken: response.firstToken, total: response.total,
-                computeDuration: response.computeDuration, reasoningTokens: response.reasoningTokens,
-                original: response.original)
-        }
-        let answer = try await withSchemaFallback(prompt.isObservationDecision) { constrained in
+        try await withSchemaFallback(prompt.supportsSchema) { constrained in
             try await chat(prompt, layer: nil, constrainDecision: constrained, onText: onText) { $0 }
         }
-        guard let first = selection?.response else { return answer }
-        return Inference(
-            text: answer.text, firstToken: answer.firstToken.map { first.total + $0 },
-            total: first.total + answer.total, reasoningTokens: answer.reasoningTokens,
-            original: "标签筛选\n" + first.original + "\n完整判断\n" + answer.original)
     }
 
     private func withSchemaFallback<Value>(_ eligible: Bool, send: (Bool) async throws -> Value) async throws

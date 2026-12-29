@@ -110,9 +110,9 @@ extension EngineContinuityTests {
 extension EngineContinuityTests {
     @Test("记录取样中的升降转折，后续不重放，隐藏范围、当前限定和时间标记不进入读数")
     func peakContext() throws {
-        for instruction in ["记录变化", "只显示最新状态"] {
+        for latestOnly in [false, true] {
             var s = Session()
-            s.start(Mission(instruction, feedback: .continuous), at: 0)
+            s.start(Mission("记录变化", feedback: .continuous, attention: latestOnly ? [.currentOnly] : []), at: 0)
             func input(_ t: Int, _ n: Int) -> WindowSnapshot {
                 WindowSnapshot("Row 水位 \(n) 米 · \(t)秒", at: Double(t))
             }
@@ -127,7 +127,7 @@ extension EngineContinuityTests {
             s.discard(try #require(busy))
             let candidate = s.next(at: 8)
             let job = try #require(candidate)
-            if instruction.hasPrefix("只") {
+            if latestOnly {
                 #expect(!job.evidence.contains("29") && !job.evidence.contains("-3"))
             } else {
                 #expect(job.evidence.contains("29 米") && job.evidence.contains("-3 米"))
@@ -174,6 +174,9 @@ extension EngineContinuityTests {
             #expect(!job.evidence.contains("已记录"))
             s.complete(job, reply: i == 31 ? nil : "已记录第 \(i) 段", at: t + 1)
         }
+        s.pause()  // A follow-up suspends observation while the model interprets the new request.
+        s.observe(WindowSnapshot("暂停期间", at: 2950))
+        #expect(s.next(at: 2950) == nil)
         s.revise(Mission(goal + "\n回顾此前进展", feedback: .continuous), at: 3000)
         s.observe(WindowSnapshot("实时样本", at: 3001))
         let p = s.next(at: 3001)
@@ -187,9 +190,9 @@ extension EngineContinuityTests {
 }
 
 extension EngineContinuityTests {
-    private func behind(_ instruction: String = "关注变化") throws -> (Session, Analysis) {
+    private func behind(_ attention: Set<Mission.Attention> = []) throws -> (Session, Analysis) {
         var s = Session()
-        s.start(Mission(instruction, feedback: .continuous), at: 0)
+        s.start(Mission("关注变化", feedback: .continuous, attention: attention), at: 0)
         s.observe(WindowSnapshot("Row 负载 0%", at: 0, windowIDs: [8]))
         let p = s.next(at: 0)
         s.complete(try #require(p), reply: "初始反馈", at: 0.1)
@@ -253,8 +256,8 @@ extension EngineContinuityTests {
             s.complete(job, reply: "负载升至 3%", at: 12)
             #expect(!s.messages.contains { $0.text.contains("3%") })
         }
-        for goal in ["只显示最新状态", "根据图片报告颜色", "只返回数字", "只看当前温度", "仅报告最新流量"] {
-            let (start, request) = try behind(goal)
+        for flag in [Mission.Attention.currentOnly, .visual, .numberOnly] {
+            let (start, request) = try behind([flag])
             var s = start
             s.observe(latest)
             #expect(!s.isCurrent(request) && !request.evidence.contains("截至取样"))
@@ -1023,7 +1026,11 @@ extension EngineContinuityTests {
         for boundary in ["title", "replacement", "coverage", "column", "duplicate", "current", "picture"] {
             let goal = boundary == "current" ? "只关注当前状态" : boundary == "picture" ? "看图表颜色" : "报告变化"
             var s = Session()
-            s.start(Mission(goal, feedback: .continuous), at: 0)
+            s.start(
+                Mission(
+                    goal, feedback: .continuous,
+                    attention: boundary == "current" ? [.currentOnly] : boundary == "picture" ? [.visual] : []),
+                at: 0)
             func frame(
                 _ i: Int, _ measure: String, _ title: String = "东", _ other: String = "雨量 3",
                 coverage: String = ""
@@ -1194,7 +1201,8 @@ extension EngineContinuityTests {
         for kind in ["switch", "newer", "duplicate", "order", "title", "cover", "current", "image"] {
             let goal = kind == "current" ? "只看当前状态" : "关注变化"
             var s = Session()
-            s.start(Mission(goal, feedback: .continuous), at: 0)
+            s.start(
+                Mission(goal, feedback: .continuous, attention: kind == "current" ? [.currentOnly] : []), at: 0)
             let old = "Row 西区 路口\nRow 北区 地铁\nButton 返回"
             let added = kind == "duplicate" ? "Row 西区 路口" : kind == "title" ? "Heading 站点" : "Row 东区 大桥"
             let body = kind == "order" ? "Row 北区 地铁\nRow 西区 路口\nButton 返回" : old
@@ -1295,7 +1303,7 @@ extension EngineContinuityTests {
             "restart",
         ] {
             var s = Session()
-            let mission = Mission(variant == "all" ? "每次变化都提醒" : "关注变化", feedback: .continuous)
+            let mission = Mission("关注变化", feedback: .continuous, attention: variant == "all" ? [.everyChange] : [])
             let extra = variant == "row" ? "\nRow 东岸风速" : ""
             let image = variant == "image"
             s.start(mission, at: 0)

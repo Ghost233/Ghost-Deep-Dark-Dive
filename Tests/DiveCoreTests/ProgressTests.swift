@@ -86,7 +86,7 @@ struct ProgressTests {
     @Test("每段持续静止只检查一次，下一次真实变化后重新计时", arguments: [Feedback.continuous, .events])
     func idle(feedback: Feedback) throws {
         var s = Session()
-        s.start(Mission("连续十秒没变化就提醒我", feedback: feedback), at: 0)
+        s.start(Mission("连续十秒没变化就提醒我", feedback: feedback, attention: [.idleOnly], idleSeconds: 10), at: 0)
         for i in 0...2 {
             let time = Double(100 * i)
             s.observe(WindowSnapshot("StaticText 读数 \(i) 1秒", at: time))
@@ -106,7 +106,7 @@ struct ProgressTests {
 
     @Test("暂停、换目标和不可读重置计时，恢复前没有可供分析的旧画面")
     func freshness() throws {
-        let goal = Mission("30 秒无更新时通知", feedback: .events)
+        let goal = Mission("30 秒无更新时通知", feedback: .events, idleSeconds: 30)
         for operation in ["pause", "switch", "unavailable"] {
             var s = Session()
             s.start(goal, at: 0)
@@ -133,7 +133,7 @@ struct ProgressTests {
     @Test("两次局部重绘恢复原文后不将短暂中间状态作为当前依据")
     func transient() throws {
         var s = Session()
-        s.start(Mission("只显示最新状态", feedback: .continuous), at: 0)
+        s.start(Mission("只显示最新状态", feedback: .continuous, attention: [.currentOnly]), at: 0)
         s.observe(WindowSnapshot("总数 4", at: 0))
         let pending = s.next(at: 0)
         s.complete(try #require(pending), reply: "总数 4", at: 0.1)
@@ -150,7 +150,10 @@ struct ProgressTests {
     func unstructuredClock() throws {
         for watchClock in [false, true] {
             var s = Session()
-            s.start(Mission(watchClock ? "盯着任务计时变化" : "盯着任务情况", feedback: .continuous), at: 0)
+            s.start(
+                Mission(
+                    watchClock ? "盯着任务计时变化" : "盯着任务情况", feedback: .continuous,
+                    attention: watchClock ? [.clock] : []), at: 0)
             s.observe(WindowSnapshot("Button 运行中 查看记录 59秒\nStaticText 59秒\n构建 32%", at: 0))
             let old = s.next(at: 0)
             s.complete(try #require(old), reply: "构建中", at: 0.1)
@@ -233,12 +236,12 @@ extension ProgressTests {
         }
         let before = WindowSnapshot("StaticText 上次更新 23 分钟前", at: 1)
         let after = WindowSnapshot("StaticText 上次更新 24 分钟前", at: 60)
-        #expect(after.updatesOnlyClocks(from: before, instruction: "关注数值变化"))
+        #expect(after.updatesOnlyClocks(from: before))
         let mixed = WindowSnapshot(before.text + "\nOCR 北区 8 米", at: 1, source: "AX + OCR")
         let next = WindowSnapshot(after.text + "\nOCR 北区 8 米", at: 60, source: "AX + OCR")
         let real = WindowSnapshot(after.text + "\nOCR 北区 9 米", at: 60, source: "AX + OCR")
-        #expect(next.updatesOnlyClocks(from: mixed, instruction: "关注数值变化"))
-        #expect(!real.updatesOnlyClocks(from: mixed, instruction: "关注数值变化"))
+        #expect(next.updatesOnlyClocks(from: mixed))
+        #expect(!real.updatesOnlyClocks(from: mixed))
     }
 }
 
@@ -269,14 +272,14 @@ extension ProgressTests {
 extension ProgressTests {
     @Test("复合 AX 标签内的走时不发卡，数字、选中状态、异常和等待时间仍可触发")
     func clocksInsideFields() {
-        func skipped(_ before: String, _ after: String, goal: String = "观察相关变化") -> Bool {
+        func skipped(_ before: String, _ after: String, attention: Set<Mission.Attention> = []) -> Bool {
             WindowSnapshot(after, at: 60).updatesOnlyClocks(
-                from: WindowSnapshot(before, at: 0), instruction: goal)
+                from: WindowSnapshot(before, at: 0), attention: attention)
         }
         let old = "Row 操作记录 8分钟 · 已选中\nStaticText 8分钟"
         let now = "Row 操作记录 9分钟 · 已选中\nStaticText 9分钟"
         #expect(skipped(old, now))
-        #expect(!skipped(old, now, goal: "提醒我耗时变化"))
+        #expect(!skipped(old, now, attention: [.clock]))
         #expect(skipped("Button 提醒 · 59秒 · 可用", "Button 提醒 · 1分0秒 · 可用"))
         #expect(skipped("Row 连接 23分钟 · 1分钟前", "Row 连接 24分钟 · 2分钟前"))
         #expect(!skipped(old, now.replacing("已选中", with: "已取消")))
@@ -287,6 +290,6 @@ extension ProgressTests {
         #expect(!skipped("警告 1分钟 · 失败", "警告 2分钟 · 失败"))
         let previous = WindowSnapshot(old, at: 0, source: "OCR")
         let latest = WindowSnapshot(now, at: 60, source: "OCR")
-        #expect(!latest.updatesOnlyClocks(from: previous, instruction: "观察相关变化"))
+        #expect(!latest.updatesOnlyClocks(from: previous))
     }
 }

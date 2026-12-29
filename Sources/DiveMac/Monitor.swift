@@ -44,7 +44,6 @@ package struct TurnRecord: Identifiable, Sendable {
     package let target: String
     package let time = Date()
     package internal(set) var answer = ""
-    package internal(set) var localReading: String?
     package internal(set) var script = "未执行"
     package internal(set) var scriptChecks = [String]()
     package internal(set) var earlierCheck: String?
@@ -266,14 +265,16 @@ package final class Monitor {
         _ mission: Mission, scope: Scope, mode: RunMode, reading: ReadMode,
         client: ModelClient, scriptEnabled: Bool = false, screen: Reviewer? = nil, review: Reviewer? = nil
     ) throws {
-        let bound = try scope.boundForOperation(mode, instruction: mission.instruction, windows: Target.windows())
+        let bound = try scope.boundForOperation(mode, windows: Target.windows())
         guard case .window(let target) = bound else { throw ActionError.changed }
         let run = try ControlSession(target: target, mode: mode)
-        let source = ScopeReader(bound, mode: mode, reading: reading, instruction: mission.instruction)
+        let source = ScopeReader(bound, mode: mode, reading: reading)
         let keys = OperationTakeover(mode: mode) { [weak self] in self?.intervene($0) }
         try keys.listen(to: target.pid)
         start(
-            Mission(mission.instruction, feedback: .events), source: source, target: bound.label,
+            Mission(
+                mission.instruction, feedback: .events, attention: mission.attention, stopText: mission.stopText),
+            source: source, target: bound.label,
             scriptEnabled: scriptEnabled, screen: screen, review: review
         ) {
             [weak self] job, _ in
@@ -284,6 +285,7 @@ package final class Monitor {
                     guard let self, self.session.isCurrent(job) else { throw ActionError.changed }
                     _ = try await self.verify(
                         job, candidate: candidate, action: step, verifiedButton: verifiedButton,
+                        controlAuthorized: self.control != nil,
                         needsReview: step != nil || Analysis.needsCheck(candidate))
                     guard self.session.isCurrent(job) else { throw ActionError.changed }
                 })
@@ -365,7 +367,6 @@ package final class Monitor {
         finishTurn(.discarded)
         run = UUID()
         request?.cancel()
-        request = nil
         readTask?.cancel()
         readTask = nil
         sample = nil
@@ -393,6 +394,11 @@ package final class Monitor {
         session.stop()
     }
 
+    /// Planning uses the same local model slot as the observation it interrupts.
+    package func finishCancelledRequest() async {
+        if request?.isCancelled == true { await request?.value }
+    }
+
     private func cancelWork(keepShortcut: Bool = false) {
         finishTurn(.discarded)
         run = UUID()
@@ -409,7 +415,6 @@ package final class Monitor {
         source = nil
         ticker = nil
         readTask = nil
-        request = nil
         sample = nil
         calls.removeAll()
         reviewCalls.removeAll()
@@ -551,14 +556,12 @@ package final class Monitor {
             post(.event, reminder, capturedAt: job.observation.capturedAt, id: job.id)
             return
         }
-        let localReading = control == nil ? job.confirmedItemChange : nil
         calls.removeAll { now - $0 >= 60 }
-        if localReading == nil { calls.append(now) }
+        calls.append(now)
         sequence += 1
         pendingTurn = TurnRecord(
             id: job.id, number: sequence, sessionID: sessionID,
             target: boundTarget.isEmpty ? targetName : boundTarget)
-        pendingTurn?.localReading = localReading
         if !scriptEnabled { pendingTurn?.script = "已关闭" }
         pendingTurn?.textRecovery = job.textRecovery
         pendingTurn?.pastSignal = job.pastSignal
@@ -578,20 +581,13 @@ package final class Monitor {
             }
             do {
                 try Task.checkCancellation()
-                let reply: String
-                let reasoningTokens: Int?
-                if let localReading {
-                    reply = localReading
-                    reasoningTokens = nil
-                } else {
-                    let response = try await infer(job) { [weak self] text in
-                        await self?.update(job, window: window, generation: run, text: text)
-                    }
-                    try Task.checkCancellation()
-                    if self.control == nil { self.record(response, for: job) }
-                    reply = response.text
-                    reasoningTokens = response.reasoningTokens
+                let response = try await infer(job) { [weak self] text in
+                    await self?.update(job, window: window, generation: run, text: text)
                 }
+                try Task.checkCancellation()
+                if self.control == nil { self.record(response, for: job) }
+                let reply = response.text
+                let reasoningTokens = response.reasoningTokens
                 if self.control == nil {
                     try await self.finishPendingRead()
                     guard self.slowReads == 0 else {
@@ -614,9 +610,6 @@ package final class Monitor {
                     return
                 }
                 try Task.checkCancellation()
-                if localReading != nil {
-                    self.pendingTurn?.reason = "本机核对了同一项的新旧读数。只有一个数值改变，未调用主脑。"
-                }
                 let previous = self.session.messages.last?.id
                 if job.retrospective && !self.session.requiresHistoricalLabel(job) {
                     self.pendingTurn?.retrospective = false
@@ -809,7 +802,7 @@ package final class Monitor {
 
     func verify(
         _ job: Analysis, candidate: String?, action: ActionDecision? = nil, verifiedButton: Bool = false,
-        needsReview: Bool = true, requireReview: Bool = false
+        controlAuthorized: Bool = false, needsReview: Bool = true, requireReview: Bool = false
     ) async throws -> Review? {
         guard let candidate else { return nil }
         guard guarded else { return nil }
@@ -824,7 +817,8 @@ package final class Monitor {
             history: job.followUpHistory,
             visual: control == nil && session.isCurrent(job)
                 ? DecisionInput.SharedImages(job: job, source: imageSource) : nil,
-            change: action == nil ? job.singleChange : nil)
+            change: action == nil ? job.singleChange : nil,
+            attention: job.mission.attention, stopText: job.mission.stopText, controlAuthorized: controlAuthorized)
         reviewDuration = nil
         try Task.checkCancellation()
         if scriptEnabled {

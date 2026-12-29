@@ -8,13 +8,15 @@ package actor ScopeReader: SampleSource {
     private let scope: Scope
     private let mode: RunMode
     private let reading: ReadMode
-    private let instruction: String
+    private let applications: [Target]
+    private let listOverview: Bool
     private var readers: [CGWindowID: WindowReader] = [:]
     private var surfaces: [CGDirectDisplayID: Surface] = [:]
     private var stopped = false
-    private var identified = Set<String>()
+    private let identified: Set<String>
     private var label: String {
-        guard scope == .desktop, identified.count == 1, let name = identified.first else { return scope.label }
+        guard scope == .desktop, !identified.isEmpty else { return scope.label }
+        let name = identified.sorted().joined(separator: "、")
         return "\(name) · \(mode.isBackground ? "后台" : "桌面")"
     }
 
@@ -24,11 +26,15 @@ package actor ScopeReader: SampleSource {
         var image: Data?
     }
 
-    package init(_ scope: Scope, mode: RunMode, reading: ReadMode, instruction: String) {
+    package init(
+        _ scope: Scope, mode: RunMode, reading: ReadMode, applications: [Target] = [], listOverview: Bool = false
+    ) {
         self.scope = scope
         self.mode = mode
         self.reading = reading
-        self.instruction = instruction
+        self.applications = applications
+        self.listOverview = listOverview
+        identified = Set(applications.map(\.app))
     }
 
     package func stop() async {
@@ -44,15 +50,16 @@ package actor ScopeReader: SampleSource {
         guard !Permissions.locked else { throw CaptureProblem.locked }
     }
 
+    private func matchesApplication(_ window: Target) -> Bool {
+        applications.isEmpty || applications.contains { $0.sameApplication(window) }
+    }
+
     package func sample() async throws -> Sample {
         try check()
         let start = ProcessInfo.processInfo.systemUptime
         let windows = Target.windows()
-        if scope == .desktop {
-            let names = NSWorkspace.shared.runningApplications.compactMap { app in
-                app.activationPolicy == .regular ? app.localizedName : nil
-            }
-            identified.formUnion(DesktopLayout.mentioned(in: instruction, names: names + windows.map(\.app)))
+        guard !applications.contains(where: { $0.instance?.isTerminated == true }) else {
+            throw CaptureProblem.gone
         }
         let result: Sample
         if scope == .desktop && !mode.isBackground {
@@ -156,7 +163,7 @@ package actor ScopeReader: SampleSource {
         }
         let visible = displays.map { display in
             DesktopLayout.visible(windows, on: display.frame).filter {
-                identified.isEmpty || identified.contains($0.target.app)
+                matchesApplication($0.target)
             }
         }
         if !identified.isEmpty && visible.allSatisfy(\.isEmpty) {
@@ -245,7 +252,7 @@ package actor ScopeReader: SampleSource {
     private func application(_ windows: [Target], start: TimeInterval) async throws -> Sample {
         var targets = scope.matches(windows)
         if scope == .desktop && !identified.isEmpty {
-            targets = targets.filter { identified.contains($0.app) }
+            targets = targets.filter(matchesApplication)
         }
         if let target = scope.target {
             guard let process = NSRunningApplication(processIdentifier: target.pid),
@@ -284,7 +291,9 @@ package actor ScopeReader: SampleSource {
         var failure: Error?
         for window in selected {
             try check()
-            let reader = readers[window.id] ?? WindowReader(target: window, mode: reading, forControl: mode.acts)
+            let reader =
+                readers[window.id]
+                ?? WindowReader(target: window, mode: reading, forControl: mode.acts, listOverview: listOverview)
             readers[window.id] = reader
             do {
                 samples.append(try await reader.sample())
@@ -326,8 +335,7 @@ package actor ScopeReader: SampleSource {
             coverage: notes.joined(separator: " · "), extraImages: Array(images.dropFirst()),
             hasTextEvidence: samples.contains { $0.observation.hasTextEvidence },
             recurringMotion: samples.count == 1 && first.observation.recurringMotion,
-            windowIDs: windowIDs.sorted(),
-            listRows: samples.count == 1 ? first.observation.listRows : []
+            windowIDs: windowIDs.sorted()
         )
         return Sample(
             observation: snapshot, window: label,

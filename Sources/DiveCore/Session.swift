@@ -154,7 +154,7 @@ package struct Analysis: Sendable {
                 guard header != "@silent" else { return nil }
                 let prefix = text[..<header.startIndex]
                 let trimmed = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, !prefix.hasSuffix("\n\n"), !mission.instruction.contains(trimmed) {
+                if !trimmed.isEmpty, !prefix.hasSuffix("\n\n"), trimmed != mission.instruction {
                     leading = trimmed + "\n"
                 }
                 text = String(text[header.startIndex...])
@@ -318,7 +318,6 @@ package struct Session {
     package private(set) var mission: Mission?
     private var latest: WindowSnapshot?
     private var publishedBeforeWait: WindowSnapshot?
-    package private(set) var followingRows = false
     private var changes = ""
     private var pendingSignals = [(revision: Int, line: String, at: TimeInterval)]()
     private var urgentUpdate = false
@@ -473,6 +472,7 @@ package struct Session {
         inFlight = previous.inFlight
         status = newStatus
         if keepHistory {
+            mission = previous.mission
             messages = previous.messages
             reportedEvents = previous.reportedEvents
             knownEvents = previous.knownEvents
@@ -487,7 +487,7 @@ package struct Session {
     package mutating func unavailable(_ reason: String) { reset(.unreadable(reason)) }
 
     /// An age or read receipt changing around an old warning does not create a new incident.
-    private static let signalFilter = AXComparison("", continuous: true)
+    private static let signalFilter = AXComparison(continuous: true)
 
     private func signalLine(_ line: String, ax: Bool) -> String {
         ax ? Self.signalFilter.fields(line).joined() : line
@@ -537,20 +537,8 @@ package struct Session {
         }
     }
 
-    package mutating func observe(_ sample: WindowSnapshot) {
-        guard let mission, sample.capturedAt >= (latest?.capturedAt ?? 0) else { return }
-        // Compare the same evidence that the model receives. A redraw in the adjacent document
-        // must not invalidate a pending answer about unchanged records in this window.
-        followingRows =
-            followUp == nil && mission.itemized && sample.includesAX && sample.images.isEmpty
-            && sample.localStatus == nil && sample.windowIDs.count <= 1
-            && sample.listRows.count >= (followingRows ? 1 : 2)
-        let observation =
-            followingRows
-            ? WindowSnapshot(
-                sample.listRows.joined(separator: "\n"), at: sample.capturedAt,
-                coverage: "仅核对当前可读的列表行", windowIDs: sample.windowIDs, listRows: sample.listRows)
-            : sample
+    package mutating func observe(_ observation: WindowSnapshot) {
+        guard status != .paused, let mission, observation.capturedAt >= (latest?.capturedAt ?? 0) else { return }
         if observation.localStatus != nil || observation.hasTextEvidence || observation.images.count != 1
             || observation.source != latest?.source
         {
@@ -603,7 +591,7 @@ package struct Session {
                 mission.feedback == .continuous || mission.feedback == .events,
                 observation.updatesOnlyPresentation(
                     from: previous,
-                    filter: AXComparison(mission.instruction, continuous: mission.feedback == .continuous))
+                    filter: AXComparison(mission.attention, continuous: mission.feedback == .continuous))
             {
                 latest = observation
                 return
@@ -690,7 +678,7 @@ package struct Session {
         if catchUp, let edits = textEdits, edits.last > edits.first,
             latest.hasTextEvidence, latest.localStatus == nil, !urgentUpdate, retryPastSignal == nil,
             now < min(edits.last + 0.7, edits.deadline),
-            !Mission.requestsEveryChange(mission.instruction), !mission.tracksVisualDetails
+            !mission.requestsEveryChange, !mission.tracksVisualDetails
         {
             return nil
         }

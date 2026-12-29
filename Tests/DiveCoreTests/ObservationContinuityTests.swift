@@ -155,10 +155,11 @@ struct ObservationContinuityTests {
 
 extension ObservationContinuityTests {
     private func pending(
-        _ before: String, _ after: String, instruction: String = "报告变化", mode: Feedback = .continuous
+        _ before: String, _ after: String, instruction: String = "报告变化", mode: Feedback = .continuous,
+        attention: Set<Mission.Attention> = []
     ) throws -> (Session, Analysis) {
         var session = Session()
-        session.start(Mission(instruction, feedback: mode), at: 0)
+        session.start(Mission(instruction, feedback: mode, attention: attention), at: 0)
         session.observe(WindowSnapshot(before, at: 0))
         let p = session.next(at: 0)
         session.complete(try #require(p), reply: "上次读取", at: 0.1)
@@ -202,8 +203,8 @@ extension ObservationContinuityTests {
         ] {
             #expect(s.directFacts(in: value, for: job) == nil)
         }
-        for goal in ["逐条汇报每次变化", "只返回数字", "看画面的颜色", "按以下格式输出"] {
-            let (session, request) = try pending("东侧 3 件", "东侧 4 件", instruction: goal)
+        for flag in [Mission.Attention.everyChange, .numberOnly, .visual, .exact] {
+            let (session, request) = try pending("东侧 3 件", "东侧 4 件", attention: [flag])
             #expect(session.directFacts(in: "东侧 3 → 4 件。共 4 件", for: request) == nil)
         }
         for mode in [Feedback.events, .interval(10)] {
@@ -582,9 +583,9 @@ extension ObservationContinuityTests {
         let (_, later) = try pending("Row A 3 件", "Row A 4 件")
         let guidance = later.observationPrompt(markFindings: true).system
         #expect(guidance.contains("独立事实") && guidance.contains("未指定格式"))
-        for goal in ["关注情况", "看图标和动画", "关注计时", "报告每次变化"] {
+        for flags: Set<Mission.Attention> in [[], [.visual], [.clock], [.everyChange]] {
             var session = Session()
-            session.start(Mission(goal, feedback: .continuous), at: 0)
+            session.start(Mission("关注情况", feedback: .continuous, attention: flags), at: 0)
             for i in 0...1 {
                 session.observe(
                     WindowSnapshot(
@@ -593,7 +594,7 @@ extension ObservationContinuityTests {
                 let p = session.next(at: Double(i))
                 let job = try #require(p)
                 let prompt = job.observationPrompt(markFindings: true)
-                #expect(prompt.system.contains("重复动效") == (goal == "关注情况" && i == 1))
+                #expect(prompt.system.contains("重复动效") == (flags.isEmpty && i == 1))
                 session.complete(job, reply: "已观察", at: Double(i) + 0.2)
             }
         }
@@ -603,13 +604,13 @@ extension ObservationContinuityTests {
 extension ObservationContinuityTests {
     @Test("模型一轮期间正文多次被改写，等待短暂停顿后只重读最新状态，明确逐次要求或新异常除外")
     func textBacklog() throws {
-        for goal in ["关注状态", "逐条报告每次变化"] {
-            let (base, job) = try pending("甲区 备料", "甲区 装配", instruction: goal)
+        for every in [false, true] {
+            let (base, job) = try pending("甲区 备料", "甲区 装配", attention: every ? [.everyChange] : [])
             var s = base
             s.observe(WindowSnapshot("甲区 调整中", at: 12.1))
             s.observe(WindowSnapshot("甲区 校准中", at: 12.5))
             s.discard(job)
-            if goal.hasPrefix("逐条") {
+            if every {
                 #expect(s.next(at: 12.6)?.observation.text == "甲区 校准中")
                 continue
             }
@@ -717,13 +718,12 @@ extension ObservationContinuityTests {
 
     @Test("图表和明确的视觉要求、纯图、操作所用的事件模式均不改用文字重试")
     func noVisualDowngrade() throws {
-        for (goal, mode, text) in [
-            ("观察图表", Feedback.continuous, true), ("注意颜色变化", .continuous, true),
-            ("观察", .continuous, false), ("报告每次变化", .continuous, true), ("观察", .events, true),
-            ("提取截图里的数值", .continuous, true), ("看图形位置", .continuous, true),
+        for (flags, mode, text) in [
+            ([Mission.Attention.visual], Feedback.continuous, true), ([], .continuous, false),
+            ([.everyChange], .continuous, true), ([], .events, true),
         ] {
             var s = Session()
-            s.start(Mission(goal, feedback: mode), at: 0)
+            s.start(Mission("观察", feedback: mode, attention: Set(flags)), at: 0)
             func frame(_ i: Int) -> WindowSnapshot {
                 WindowSnapshot(
                     "Row 图例 3", at: Double(i), source: text ? "AX + 画面" : "画面",
@@ -1008,8 +1008,8 @@ extension ObservationContinuityTests {
 
     @Test("明确只关心当前仍存在的异常时，已经消失的提示不进入历史核对或当前证据")
     func presentOnly() throws {
-        for goal in ["只关注当前仍然存在的错误", "仅在故障持续存在时提醒", "Only notify me about errors still present"] {
-            let (base, job) = try pending("连接", "等待", instruction: goal)
+        do {
+            let (base, job) = try pending("连接", "等待", attention: [.stillPresent])
             var s = base
             s.observe(WindowSnapshot("ERROR 37", at: 13))
             s.observe(WindowSnapshot("刷新", at: 14))
@@ -1302,8 +1302,8 @@ extension ObservationContinuityTests {
         #expect(units.reviewableCount(in: mixed) == nil)
         let (_, another) = try pending("Row A区 12 件包裹", "Row A区 10 件包裹")
         #expect(another.reviewableCount(in: "A区的包裹数量 12 → 10。总计 10 件。") == "A区的包裹数量 12 → 10")
-        for task in ["逐条报告", "只返回数字", "看图表"] {
-            let (_, restricted) = try pending(old, new, instruction: task)
+        for flag in [Mission.Attention.everyChange, .numberOnly, .visual] {
+            let (_, restricted) = try pending(old, new, attention: [flag])
             #expect(restricted.reviewableCount(in: mixed) == nil)
         }
     }

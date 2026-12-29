@@ -87,7 +87,7 @@ struct CommandView: View {
     @FocusState private var typing: Bool
     @State private var metricsVisible = false
 
-    private var tint: Color { desk.startMode.acts ? .operation : .dive }
+    private var tint: Color { desk.mode.acts ? .operation : .dive }
 
     var body: some View {
         if desk.showsWelcome {
@@ -274,13 +274,7 @@ struct CommandView: View {
 
     private var delivery: some View {
         HStack(spacing: 6) {
-            if desk.startMode != desk.mode {
-                Image(systemName: "eye").foregroundStyle(tint)
-                Text("建议使用" + desk.startMode.rawValue).font(.callout)
-                Spacer()
-                Button("仍需操作") { desk.keepControl = true }.buttonStyle(.link)
-                    .help("保留操作模式。仍需按开始按钮，目标完成时会结束。")
-            } else if desk.mode.acts {
+            if desk.mode.acts {
                 Image(systemName: "hand.raised.fill").foregroundStyle(tint)
                 Text("最多 20 步 · Esc 暂停，连按两次强制终止").font(.callout)
                 Spacer()
@@ -356,7 +350,7 @@ struct CommandView: View {
                 Button(action: desk.start) {
                     HStack {
                         Spacer()
-                        Label(desk.actionTitle, systemImage: desk.startMode.acts ? "hand.tap.fill" : "play.fill")
+                        Label(desk.actionTitle, systemImage: desk.mode.acts ? "hand.tap.fill" : "play.fill")
                             .font(.system(size: 14, weight: .semibold))
                         Spacer()
                     }.overlay(alignment: .trailing) {
@@ -379,6 +373,9 @@ struct CommandView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("最近反馈").font(.callout.weight(.semibold))
+                if !desk.mode.acts, let mission = desk.monitor.session.mission {
+                    Text(mission.feedback.label)
+                }
                 Spacer()
                 if let sample = desk.monitor.sample {
                     Text(sample.observation.source).lineLimit(1).truncationMode(.middle)
@@ -386,9 +383,6 @@ struct CommandView: View {
             }.foregroundStyle(.secondary).font(.caption.monospacedDigit())
             if let note = desk.monitor.sample?.observation.coverage, !note.isEmpty {
                 Text(note).font(.caption).foregroundStyle(.secondary)
-            }
-            if desk.monitor.session.followingRows {
-                Text("按可读列表行观察，未展开的详情可能不可见。可追问正文。").font(.caption).foregroundStyle(.secondary)
             }
             if let detail = desk.monitor.waitingDetail {
                 Label(detail, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
@@ -497,7 +491,7 @@ struct CommandView: View {
                     metricsVisible.toggle()
                 }.foregroundStyle(metricsVisible ? Color.dive : .secondary)
             } else {
-                Text(desk.startMode.acts ? "实验性操作" : "本机 · 只读")
+                Text(desk.mode.acts ? "实验性操作" : "本机 · 只读")
             }
             Menu {
                 if !desk.settings && desk.monitor.session.status == .stopped {
@@ -594,7 +588,7 @@ private struct TurnHistory: View {
             } else {
                 detail(turn).id(turn.id)
             }
-            Text("本机核对与模型判断只在内存中保留。退出应用或手动清空后删除。")
+            Text("逐轮记录只在内存中保留。退出应用或手动清空后删除。")
                 .font(.caption).foregroundStyle(.secondary).padding(.vertical, 7)
         }
     }
@@ -622,17 +616,17 @@ private struct TurnHistory: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text(turn.localReading == nil ? "主脑原答" : "本机核对").fontWeight(.semibold)
+                        Text("主脑原答").fontWeight(.semibold)
                         if turn.outcome == .discarded || turn.outcome == .blocked {
                             Text(turn.outcome.rawValue).foregroundStyle(Color.orange)
                         }
-                        Text(verbatim: turn.localReading == nil ? turn.mainModel : "未调用主脑").font(.caption)
+                        Text(verbatim: turn.mainModel).font(.caption)
                             .lineLimit(1).truncationMode(.middle)
                         Spacer()
                         if let t = turn.firstToken { Text("首字 \(t, specifier: "%.2f") s") }
                         if let t = turn.duration { Text("\(t, specifier: "%.2f") s") }
                     }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    Text(verbatim: turn.localReading ?? (turn.answer.isEmpty ? "未收到完整回答。" : turn.answer))
+                    Text(verbatim: turn.answer.isEmpty ? "未收到完整回答。" : turn.answer)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).lineSpacing(3)
                     if turn.filtered {
                         Text("后续检查前已移除伪工具标记及其后的文字。没有执行工具。")

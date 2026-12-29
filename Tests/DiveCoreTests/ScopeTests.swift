@@ -24,14 +24,10 @@ struct ScopeTests {
         #expect(DesktopLayout.visible([back], on: other).isEmpty)
     }
 
-    @Test("指令中匹配到的真实应用按进程取证，不把其他窗口中出现的应用名当成目标")
+    @Test("选定的真实应用按进程取证，不把同名的新应用或其他窗口当成目标")
     func appIdentity() {
         let target = window(2, "DeepSeek Harness", display)
         let other = window(3, "另一个任务", display)
-        let prompt = "帮我盯着DeepSeek Harness的执行任务的情况"
-        #expect(DesktopLayout.mentioned(in: prompt, names: ["另一个任务", target.app]) == [target.app])
-        #expect(DesktopLayout.mentioned(in: "同时看编辑器和 Safari", names: ["编辑器", "Safari"]).count == 2)
-        #expect(DesktopLayout.mentioned(in: "观察变化", names: [other.app]).isEmpty)
         let peer = window(4, "DeepSeek Harness", display, pid: 2)
         let restart = window(5, "DeepSeek Harness", display)
         #expect(Scope.application(target).matches([other, peer, restart, target]).map(\.id) == [4, 2])
@@ -120,7 +116,7 @@ extension ScopeTests {
         let other = Target(id: 12, pid: 44, launched: .distantPast, app: "示例", title: "B", bounds: display)
         for mode in [RunMode.watch, .follow] {
             #expect(CaptureProblem.failed.mayRetry(mode))
-            let reader = ScopeReader(.application(original), mode: mode, reading: .visual, instruction: "观察")
+            let reader = ScopeReader(.application(original), mode: mode, reading: .visual)
             await #expect(throws: CaptureProblem.failed) {
                 try await reader.afterRetry(.failed, previous: [original], current: [original])
             }
@@ -183,8 +179,8 @@ extension ScopeTests {
         let windows = [active, sibling, unrelated]
         #expect(Scope.application(active).matches(windows).count == 2)
         for mode in [RunMode.drive, .background] {
-            for scope in [Scope.application(active), .desktop, .window(active)] {
-                let binding = try scope.boundForOperation(mode, instruction: "在本地示例中翻页", windows: windows)
+            for scope in [Scope.application(active), .window(active)] {
+                let binding = try scope.boundForOperation(mode, windows: windows)
                 #expect(binding == .window(active))
                 #expect(binding.matches([sibling, active, unrelated]) == [active])
                 #expect(binding.matches([sibling, unrelated]).isEmpty)
@@ -192,10 +188,10 @@ extension ScopeTests {
             }
         }
         #expect(throws: ActionError.self) {
-            try Scope.desktop.boundForOperation(.background, instruction: "翻到下一页", windows: windows)
+            try Scope.desktop.boundForOperation(.background, windows: windows)
         }
         #expect(throws: ActionError.self) {
-            try Scope.window(active).boundForOperation(.background, instruction: "翻页", windows: [sibling])
+            try Scope.window(active).boundForOperation(.background, windows: [sibling])
         }
     }
 
@@ -279,7 +275,7 @@ extension ScopeTests {
         let restarted = item(21, launchDate: launch.addingTimeInterval(1))
         for scope in [Scope.application(bound), .window(bound)] {
             for mode in [RunMode.drive, .background, .watch, .follow] {
-                let reader = ScopeReader(scope, mode: mode, reading: .automatic, instruction: "观察")
+                let reader = ScopeReader(scope, mode: mode, reading: .automatic)
                 for invalid in [[], [sibling], [restarted]] {
                     await #expect(throws: CaptureProblem.gone) {
                         try await reader.afterRetry(.gone, previous: [bound], current: invalid)
@@ -316,13 +312,13 @@ extension ScopeTests {
         let other = target(78, 120)
         let replacement = target(75, 121)
         let unknown = window(75, "示例", display, pid: 120)
-        let noIdentity = ScopeReader(.application(unknown), mode: .follow, reading: .automatic, instruction: "观察")
+        let noIdentity = ScopeReader(.application(unknown), mode: .follow, reading: .automatic)
         await #expect(throws: CaptureProblem.offScreen) {
             try await noIdentity.afterRetry(.offScreen, previous: [unknown], current: [unknown])
         }
         for scope in [Scope.application(bound), .window(bound), .desktop] {
             for mode in RunMode.allCases {
-                let reader = ScopeReader(scope, mode: mode, reading: .automatic, instruction: "关注变化")
+                let reader = ScopeReader(scope, mode: mode, reading: .automatic)
                 if mode.acts || scope.target == nil {
                     await #expect(throws: CaptureProblem.offScreen) {
                         try await reader.afterRetry(.offScreen, previous: [bound], current: [bound])
@@ -355,7 +351,7 @@ extension ScopeTests {
         let restarted = item(11, launched: launch.addingTimeInterval(1))
         let scope = Scope.application(bound)
         for mode in [RunMode.watch, .follow] {
-            let reader = ScopeReader(scope, mode: mode, reading: .visual, instruction: "观察")
+            let reader = ScopeReader(scope, mode: mode, reading: .visual)
             for (previous, current) in [([bound], [bound, second]), ([second, bound], [bound])] {
                 #expect(!scope.canReread(previous, current))
                 for issue in [CaptureProblem.moving, .gone, .offScreen, .failed, .empty] {
@@ -379,7 +375,7 @@ extension ScopeTests {
             await reader.stop()
         }
         for mode in [RunMode.drive, .background] {
-            let reader = ScopeReader(scope, mode: mode, reading: .visual, instruction: "导航")
+            let reader = ScopeReader(scope, mode: mode, reading: .visual)
             await #expect(throws: CaptureProblem.moving) {
                 try await reader.afterRetry(.moving, previous: [bound], current: [second, bound])
             }
@@ -402,7 +398,7 @@ extension ScopeTests {
         let wrongOwner = window(13, pid: 101)
         for scope in [Scope.window(bound), .application(bound)] {
             for mode in RunMode.allCases {
-                let reader = ScopeReader(scope, mode: mode, reading: .automatic, instruction: "观察")
+                let reader = ScopeReader(scope, mode: mode, reading: .automatic)
                 #expect(!scope.canReread([], [bound]))
                 for invalid in [[], [peer], [wrongOwner], [restarted], [window(13, since: nil)]] {
                     await #expect(throws: CaptureProblem.gone) {
@@ -434,7 +430,7 @@ extension ScopeTests {
             }
         }
         let unbound = window(13, since: nil)
-        let reader = ScopeReader(.application(unbound), mode: .follow, reading: .automatic, instruction: "观察")
+        let reader = ScopeReader(.application(unbound), mode: .follow, reading: .automatic)
         await #expect(throws: CaptureProblem.gone) {
             try await reader.afterRetry(.gone, previous: [], current: [unbound])
         }

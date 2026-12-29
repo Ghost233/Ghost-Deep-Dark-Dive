@@ -73,7 +73,7 @@ struct PendingStep {
                 return pages.count == 1 && Self.pageNumbers(after.text) == [page + direction]
             }
         }
-        if after.updatesOnlyClocks(from: before, instruction: "") { return false }
+        if after.updatesOnlyClocks(from: before) { return false }
         return after.text != before.text || after.images != before.images
     }
 
@@ -89,14 +89,9 @@ struct PendingStep {
 
 extension Scope {
     /// Observation can span several windows. A proposed action and its proof belong to just one receiver.
-    func boundForOperation(_ mode: RunMode, instruction: String, windows: [Target]) throws -> Scope {
-        guard mode.acts else { throw ActionError.denied }
-        let matched = matches(windows)
-        let named = DesktopLayout.mentioned(in: instruction, names: matched.map(\.app))
-        let eligible = self == .desktop && !named.isEmpty ? matched.filter { named.contains($0.app) } : matched
-        if mode == .background && self == .desktop && Set(eligible.map(\.pid)).count != 1 {
-            throw ActionError.question("后台操作需要明确的接收者。请选择一个应用，或在任务中写出唯一的应用名。")
-        }
+    func boundForOperation(_ mode: RunMode, windows: [Target]) throws -> Scope {
+        guard mode.acts, self != .desktop else { throw ActionError.question("操作需要明确的接收窗口，请选择应用或窗口。") }
+        let eligible = matches(windows)
         guard let target = eligible.first else { throw ActionError.question("未在当前桌面找到操作窗口。请打开目标窗口并重新选择。") }
         return .window(target)
     }

@@ -119,7 +119,7 @@ enum Preview {
             let mission = Mission(desk.prompt, feedback: .continuous)
             let answer = card.body
             desk.monitor.start(mission, source: Story()) { job, update in
-                if job.mission.instruction.contains("卡住") {
+                if job.mission != mission {
                     await update("登录测试已经等待确认。编译仍在继续，进度从 40% 到了 85%")
                     try await Task.sleep(for: .seconds(30))
                 }
@@ -157,8 +157,9 @@ enum Preview {
             desk.showsModel = true
             try save(CommandView(desk: desk).frame(width: focus.width, height: focus.height), "active-min")
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "active")
-            desk.followUp = "哪个任务卡住了？"
-            desk.sendFollowUp()
+            let question = mission.instruction + "\n哪个任务卡住了？"
+            desk.monitor.revise(Mission(question, feedback: .continuous))
+            desk.prompt = question
             for _ in 0..<80 where desk.monitor.draft == nil { try await Task.sleep(for: .milliseconds(20)) }
             guard desk.monitor.draft != nil else { throw CaptureProblem.failed }
             try save(LiveView(desk: desk).frame(width: 418, height: 220), "stream")

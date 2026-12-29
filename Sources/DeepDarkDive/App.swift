@@ -103,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let index = CommandLine.arguments.firstIndex(of: "--check-observation") {
             let arguments = Array(CommandLine.arguments.dropFirst(index + 1))
             guard arguments.count == 3 else { exit(2) }
-            verifyObservation(arguments[0], app: arguments[1], prompt: arguments[2])
+            Task { await verifyObservation(arguments[0], app: arguments[1], prompt: arguments[2]) }
             return
         }
         if CommandLine.arguments.contains("--verify-layout") {
@@ -178,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.desk.monitor.show = display
         }
         desk.start()
+        await desk.waitForStart()
         guard desk.monitor.active else {
             print("后台观察启动失败，请检查权限和本机模型设置。")
             open()
@@ -497,7 +498,7 @@ extension AppDelegate {
 
     /// Exercises Desk.start → native capture → local HTTP → actual card. Only reports dimensions, timing
     /// and redacted checks. Never print the user's title, desktop text or model response.
-    private func verifyObservation(_ kind: String, app: String, prompt: String) {
+    private func verifyObservation(_ kind: String, app: String, prompt: String) async {
         desk.refresh()
         guard let target = desk.targets.first(where: { $0.app == app }) else {
             print("未找到测试应用的普通窗口")
@@ -589,6 +590,7 @@ extension AppDelegate {
             }
         }
         desk.start()
+        await desk.waitForStart()
         guard monitor.active else {
             print("未启动", desk.canReadAX, desk.canReadPixels)
             exit(2)

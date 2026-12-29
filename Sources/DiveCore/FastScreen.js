@@ -1,7 +1,7 @@
 // Only "pass" permits the next stage. Never evaluate text supplied by the screen or a model.
 (function screen(input) {
     "use strict";
-    const { task, answer, current, action, target, verifiedButton, completion } = input;
+    const { answer, current, action, target, verifiedButton, completion } = input;
     const checks = [];
     function result(issue = "") {
         return { verdict: issue ? "stop" : "pass", issue, checks };
@@ -20,15 +20,14 @@
         return result();
     }
     if (action) {
-        if (/只(?:读|看|观察|提醒|回答)|仅(?:观察|查看|报告)|不要(?:点击|操作|按键)|不(?:允许操作|代操作)|\bread.only\b|\bdo not (?:click|press|act)\b/i.test(task)) {
-            return result("任务要求只读，不能发送操作");
+        if (!input.controlAuthorized) {
+            return result("当前只读，不能发送操作");
         }
-        checks.push("任务未命中只读限制");
+        checks.push("当前会话已授权操作");
         if (/(?:^|[\s·，。；：,;])(?:本次|用户的?)?(?:任务|目标)(?:已经?|已全部)?(?:完成|达成|实现)了?(?=$|[。！？！；，,;])|(?:无需|不应|不能)(?:再|继续)操作/.test(answer)) {
             return result("提议已声明目标达成或无需继续，却仍要发送操作");
         }
-        const stop = task.match(/(?:看到|出现|显示|读到)\s*[“「"]([^”」"\n]{2,80})[”」"]\s*(?:后|时)?(?:才确认完成|就停止操作|就停下|立即停止)/);
-        if (stop && current.includes(stop[1])) {
+        if (input.stopText && current.includes(input.stopText)) {
             return result("当前画面已有用户指定的停止标记，不能继续操作");
         }
         checks.push("没有同时声明目标完成和继续操作");
@@ -69,7 +68,7 @@
 
     // Do not let a bare, ambiguous number pass merely because it occurs among several values.
     if (/^[+-]?\d+(?:\.\d+)?[。.]?$/.test(answer.trim())) {
-        const numericFormat = /(?:只|仅)(?:要|需|输出|回复|回答|回|写|显示|报|给出|给|返回)*(?:一个|纯)?(?:数字|数值)|\b(?:number|numeric|digits?)\s+only\b|\bonly\s+(?:a\s+|the\s+)?(?:number|digits?)\b/i.test(task);
+        const numericFormat = input.numberOnly;
         const values = new Set(input.evidence.match(/[+-]?\d+(?:\.\d+)?/g) || []);
         if (values.size > 1 && !numericFormat) {
             return result("依据中有多个数值，提议只有一个数字，无法核对它对应的对象或计算依据");
@@ -117,7 +116,7 @@
             }
             if (!chain && !input.hasImage && reported.length > 1
                 && input.change.numeric
-                && !/换算|折算|计算|转换|计算结果|\b(?:convert|calculate)\b/i.test(task)) {
+                && !input.calculation) {
                 return result("本轮文字只证实一处数值变化，无法核对其余变化");
             }
         }
@@ -166,7 +165,7 @@
     }
     const remaining = /(?:剩余(?:时间)?|还需(?:要)?|还要|还剩|\bETA)\s*[:：]?\s*(?:约|大约)?\s*\d+(?:\.\d+)?\s*(?:秒|分钟|小时|天|:|[hms]\b|minutes?|seconds?|hours?)/i;
     if (seen !== null && remaining.test(answer) && !/(?:需要多少时间|还要多久|how long)[?？]/i.test(current)
-        && !/估算|预估|估计|预测|多久|\bestimate\b/i.test(task) && !remaining.test(current)) {
+        && !input.estimate && !remaining.test(current)) {
         return result("当前只读到进度，缺少提议中剩余时间的依据");
     }
     // A tentative interpretation still goes to the model checks. Only a direct conflict stops here.

@@ -96,7 +96,7 @@ private final class IdleTest: NSObject, NSApplicationDelegate {
     }
 
     private func checkMovement(_ target: Target, input: Pipe) async throws {
-        let watch = ScopeReader(.window(target), mode: .follow, reading: .automatic, instruction: "观察数字")
+        let watch = ScopeReader(.window(target), mode: .follow, reading: .automatic)
         let before = try await watch.sample()
         guard before.observation.text.contains("42") else { throw CaptureProblem.empty }
         try input.fileHandleForWriting.write(contentsOf: Data("move\n".utf8))
@@ -120,7 +120,7 @@ private final class IdleTest: NSObject, NSApplicationDelegate {
 
     private func checkVisibility(_ target: Target, input: Pipe) async throws {
         let reader = WindowReader(target: target, mode: .automatic)
-        let watch = ScopeReader(.window(target), mode: .follow, reading: .automatic, instruction: "观察数字")
+        let watch = ScopeReader(.window(target), mode: .follow, reading: .automatic)
         let oldScope = try await watch.sample()
         guard oldScope.observation.text.contains("42") else { throw CaptureProblem.empty }
         let page = try await reader.sample()

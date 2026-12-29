@@ -19,6 +19,8 @@ final class Desk {
     let monitor = Monitor(keepTurnsAfterStop: true)
     var targets: [Target] = []
     private var openingTask: Task<Void, Never>?
+    private var pendingPlan: TaskPlan?
+    private var activeApplications: [Target] = []
     private(set) var openingText = ""
     private(set) var candidates: [ApplicationChoice] = []
     private(set) var idleStatus = "待命"
@@ -26,7 +28,7 @@ final class Desk {
     var scope: Scope = .desktop {
         didSet {
             if oldValue != scope {
-                keepControl = false
+                activeApplications = []
                 editing()
             }
         }
@@ -51,7 +53,6 @@ final class Desk {
     var prompt = "" {
         didSet {
             guard oldValue != prompt else { return }
-            keepControl = false
             if monitor.session.mission?.instruction != prompt {
                 if monitor.session.status == .paused { stop() } else { editing() }
             }
@@ -173,9 +174,9 @@ final class Desk {
         reveal()
     }
 
-    var feedback: Feedback {
+    var feedback: Feedback? {
         switch replyMode {
-        case .automatic: Feedback.suggested(prompt)
+        case .automatic: nil
         case .continuous: .continuous
         case .events: .events
         }
@@ -183,7 +184,7 @@ final class Desk {
 
     var deliveryHint: String {
         switch replyMode {
-        case .automatic: "本次按「\(feedback.label)」反馈"
+        case .automatic: "开始后由主脑判断"
         case .continuous: "有新内容时更新"
         case .events: "只提醒新事件"
         }
@@ -195,62 +196,21 @@ final class Desk {
 
     func sendFollowUp() {
         guard canFollowUp, !Permissions.locked, let current = monitor.session.mission else { return }
-        let note = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
-        let goal = current.instruction + "\n" + note
-        let next = replyMode == .automatic ? Feedback.detected(in: note) ?? current.feedback : current.feedback
-        monitor.revise(Mission(goal, feedback: next))
-        prompt = goal
-        followUp = ""
-        issue = ""
-        didStart()
-    }
-
-    // Only the user's own text may suggest a safer start. The button names the switch before it happens.
-    var keepControl = false
-    var openRequest: ApplicationRequest? {
-        scope == .desktop && mode.acts ? ApplicationRequest(prompt) : nil
-    }
-
-    var startMode: RunMode {
-        guard mode.acts, !keepControl else { return mode }
-        if let opening = openRequest {
-            guard !opening.task.isEmpty, !ApplicationRequest.requestsInput(opening.task) else { return mode }
-            return mode.isBackground ? .follow : .watch
-        }
-        let request = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard
-            request.contains(
-                /^(?:(?:请)?(?:帮我)?(?:持续|一直|只|仅)?(?:观察|盯着|留意|监控|关注|查看|看看|看一下)|(?i:(?:please )?(?:watch|monitor|check|keep an eye on)\b))/
-            ), !ApplicationRequest.requestsInput(request)
-        else { return mode }
-        return mode.isBackground ? .follow : .watch
-    }
-
-    func useStartMode() {
-        mode = startMode
+        let goal = current.instruction + "\n" + followUp
+        monitor.pause()
+        plan(goal, revising: true)
     }
 
     var hint: String {
-        if let request = openRequest {
-            guard request.validName else { return "请用应用名称，不能打开网址或文件路径。" }
-            let first =
-                mode.isBackground
-                ? "在后台连接「\(request.name)」，不会切换前台或启动新应用。"
-                : "将切到「\(request.name)」，未运行时会打开本机已安装的应用。"
-            if request.task.isEmpty { return first + "没有后续要求，不读取内容。" }
-            return first + (startMode.acts ? "随后只向确认的窗口发送操作。" : "随后只读观察，看不全时继续等待。")
-        }
-        if startMode != mode {
-            let scopeHint = scope == .desktop ? "如只看一个应用，请从「整个桌面」选中它。" : ""
-            return "这条指令像是持续观察。切换后只回文字，提醒后会继续观察。" + scopeHint
-        }
-        return switch (scope, mode) {
-        case (.desktop, .watch): "查看所有显示器当前可见的内容。被遮挡的任务请用后台观察。"
-        case (.desktop, .follow): "按任务中的应用名读取被遮挡的窗口。没有匹配时会读取当前空间前 8 个窗口。"
+        switch (scope, mode) {
+        case (.desktop, .watch): "主脑根据要求确定范围。没有指定目标时，只看桌面可见内容。"
+        case (.desktop, .follow): "主脑根据要求选择运行中的应用。观察整个桌面时，最多读取当前空间的 8 个窗口。"
+        case (.desktop, .drive): "明确要求打开应用时可启动或切换。只需查看时转为只读，操作时移动鼠标或打字可接管。"
+        case (.desktop, .background): "只连接运行中的应用，不切到前台。只需查看时转为只读，目标不明确时不操作。"
         case (_, .watch): "仅在目标位于前台时读取。切到别的应用后等待，切回来自动继续。"
         case (_, .follow): "其他应用可以留在前台。目标被遮挡时继续读取，不会把它切到前台。"
-        case (_, .drive): "目标窗口必须在最前面。移动鼠标或打字会暂停操作。"
-        case (_, .background): "只向指定目标发送方向键或按导航按钮，操作该应用时自动暂停。"
+        case (_, .drive): "只需查看时转为只读。操作时目标窗口须在最前面，移动鼠标或打字可接管。"
+        case (_, .background): "只需查看时转为只读。仅操作指定窗口，手动接管时暂停。"
         }
     }
 
@@ -259,42 +219,34 @@ final class Desk {
         return targets.filter { seen.insert($0.pid).inserted }
     }
 
-    var readsDesktop: Bool { scope == .desktop && openRequest == nil && !mode.isBackground }
+    var readsDesktop: Bool { scope == .desktop && !mode.isBackground }
     var needsScreen: Bool { reading == .visual || readsDesktop }
 
     var permissionHint: String? {
-        if let request = openRequest {
-            if !request.validName { return "请填写要打开的应用名称。" }
-            if request.task.isEmpty { return nil }
-        }
         if readsDesktop && reading == .ax {
             return "仅 AX 需要指定应用。要看整个桌面，请选择自动或图文。"
         }
         if needsScreen && !canReadPixels { return "需要屏幕录制权限，才能查看当前画面。" }
-        if (reading == .ax || startMode.acts) && !canReadAX { return "请先允许辅助功能，以便核对窗口和控件。" }
-        if startMode.acts && !canInterrupt { return "需要输入监控权限，确保你能随时接管。" }
+        if (reading == .ax || mode.acts) && !canReadAX { return "请先允许辅助功能，以便核对窗口和控件。" }
+        if mode.acts && !canInterrupt { return "需要输入监控权限，确保你能随时接管。" }
         if !canReadAX && !canReadPixels { return "请先启用辅助功能或屏幕录制。" }
         return nil
     }
 
     var actionTitle: String {
-        if let request = openRequest {
-            let verb = mode.isBackground ? "连接" : "打开"
-            if request.task.isEmpty { return verb + "应用" }
-            return verb + (startMode.acts ? "并操作（实验性）" : "并开始只读观察")
-        }
         if monitor.session.status == .paused {
             return mode.acts ? "继续" + mode.rawValue + "（实验性）" : "继续观察"
         }
-        if startMode != mode { return "改用" + startMode.rawValue + "并开始" }
         if mode.acts { return "开始" + mode.rawValue + "（实验性）" }
         return "开始观察"
     }
 
-    var targetLabel: String { monitor.sample?.window ?? scope.label }
+    var targetLabel: String {
+        monitor.sample?.window
+            ?? (activeApplications.isEmpty ? scope.label : activeApplications.map(\.app).joined(separator: "、"))
+    }
     var ready: Bool {
         !opening && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && openRequest?.validName != false
     }
 
     var status: (String, Color) {
@@ -456,80 +408,144 @@ final class Desk {
     func cancelOpening() {
         openingTask?.cancel()
         openingTask = nil
+        pendingPlan = nil
         openingText = ""
         candidates = []
     }
 
     func start() {
         guard !showsWelcome, ready, !checking, !monitor.active, availableModes.contains(mode) else { return }
-        if let request = openRequest {
-            open(request)
-            return
-        }
-        useStartMode()
-        startSession(prompt)
+        plan(prompt, revising: false)
     }
 
-    func choose(_ choice: ApplicationChoice) {
-        guard let request = openRequest, let selected = candidates.first(where: { $0.id == choice.id }) else {
-            return
-        }
-        open(request, choice: selected)
+    func waitForStart() async {
+        await openingTask?.value
     }
 
-    private func open(_ request: ApplicationRequest, choice: ApplicationChoice? = nil) {
-        guard experimentalControls, mode.acts else { return }
-        monitor.stop()
-        cancelOpening()
-        guard !Permissions.locked else {
-            idleStatus = "未启动"
-            issue = CaptureProblem.locked.localizedDescription
-            return
-        }
-        issue = ""
-        let front = !mode.isBackground
-        let next = startMode
-        openingText = "正在查找「\(request.name)」…"
-        openingTask = Task {
-            do {
-                let selected: ApplicationChoice
-                if let choice {
-                    selected = choice
-                } else {
-                    let matches = try await request.candidates(front: front)
-                    try Task.checkCancellation()
-                    guard matches.count == 1, let only = matches.first else {
-                        candidates = matches
-                        openingText = "找到多个「\(request.name)」，请选择本次要使用的应用。"
-                        openingTask = nil
-                        return
-                    }
-                    selected = only
-                }
-                openingText = front ? "正在打开「\(request.name)」…" : "正在连接「\(request.name)」…"
-                let target = try await selected.connect(for: next, needsWindow: !request.task.isEmpty)
-                try Task.checkCancellation()
-                openingTask = nil
-                openingText = ""
-                guard let target else {
-                    idleStatus = front ? "已打开" : "已连接"
+    private func plan(_ instruction: String, revising: Bool) {
+        let desktop = scope == .desktop && !revising
+        let front = desktop ? Target.windows().first : nil
+        beginOpening("主脑正在理解要求…") {
+            await self.monitor.finishCancelledRequest()
+            try Task.checkCancellation()
+            let client = try ModelClient(
+                endpoint: Endpoint(self.address, model: self.model), settings: self.modelSettings)
+            let catalog =
+                desktop ? try await ApplicationCatalog.snapshot(includeInstalled: self.mode == .drive) : nil
+            try Task.checkCancellation()
+            let plan = try await client.plan(instruction, applications: catalog?.names, control: self.mode.acts)
+            try Task.checkCancellation()
+            guard !Permissions.locked else { throw CaptureProblem.locked }
+            guard let catalog else {
+                self.beginSession(
+                    plan, instruction: instruction, scope: self.scope, applications: self.activeApplications)
+                return
+            }
+            let route = plan.route
+            if route.apps == ["desktop"] {
+                guard !route.controls, !route.opens else { throw ActionError.question("请先确认要操作的应用或窗口。") }
+                self.beginSession(plan, instruction: instruction, scope: .desktop)
+                return
+            }
+            if route.apps == ["current"] {
+                guard let front, front == Target.windows().first else { throw ActionError.changed }
+                self.beginSession(plan, instruction: instruction, scope: .window(front))
+                return
+            }
+            let activate = self.mode == .drive && route.opens
+            if route.apps.count > 1 && (activate || plan.controls || route.mode == .openOnly) {
+                throw ActionError.question("一次只能操作一个应用。请在面板中选择目标。")
+            }
+            var targets: [Target] = []
+            for name in route.apps {
+                let matches = try catalog.choices(for: name, allowLaunch: activate)
+                guard matches.count == 1, let only = matches.first else {
+                    guard route.apps.count == 1 else { throw ActionError.question("存在同名应用，请先选择要看的应用。") }
+                    self.pendingPlan = plan
+                    self.candidates = matches
+                    self.openingText = "找到多个「\(name)」，请选择本次要使用的应用。"
                     return
                 }
-                scope = .application(target)
-                mode = next
-                prompt = request.task
-                startSession(request.task)
+                if route.apps.count == 1 {
+                    try await self.connect(only, plan: plan)
+                    return
+                }
+                guard let target = try await only.connect(for: self.mode, activate: false, needsWindow: true)
+                else {
+                    throw CaptureProblem.gone
+                }
+                targets.append(target)
+            }
+            try Task.checkCancellation()
+            self.beginSession(plan, instruction: instruction, scope: .desktop, applications: targets)
+        }
+    }
+
+    private func beginOpening(_ text: String, work: @escaping @MainActor () async throws -> Void) {
+        cancelOpening()
+        issue = ""
+        openingText = text
+        openingTask = Task {
+            do {
+                guard !Permissions.locked else { throw CaptureProblem.locked }
+                try await work()
             } catch {
                 guard !Task.isCancelled else { return }
-                openingTask = nil
-                openingText = ""
                 idleStatus = "未启动"
-                issue = error.localizedDescription
+                issue =
+                    error is ModelError || error is URLError
+                    ? "主脑未能完成任务规划。" + ModelError.message(for: error) : error.localizedDescription
+            }
+            if !Task.isCancelled {
+                openingTask = nil
+                if candidates.isEmpty { openingText = "" }
             }
         }
     }
 
-    private func startSession(_ instruction: String) {
+    func choose(_ choice: ApplicationChoice) {
+        guard let plan = pendingPlan, let selected = candidates.first(where: { $0.id == choice.id }) else {
+            return
+        }
+        beginOpening("正在确认目标…") { try await self.connect(selected, plan: plan) }
+    }
+
+    private func connect(_ choice: ApplicationChoice, plan: TaskPlan) async throws {
+        let activate = mode == .drive && plan.route.opens
+        let name = plan.route.apps[0]
+        openingText = activate ? "正在打开「\(name)」…" : "正在连接「\(name)」…"
+        if plan.route.mode == .openOnly && !mode.acts {
+            throw ActionError.question("观察模式不会打开应用。")
+        }
+        let target = try await choice.connect(
+            for: mode, activate: activate, needsWindow: plan.route.mode != .openOnly)
+        try Task.checkCancellation()
+        guard let target else {
+            idleStatus = activate ? "已打开" : "已连接"
+            return
+        }
+        if mode == .watch {
+            beginSession(plan, instruction: prompt, scope: .desktop, applications: [target])
+        } else {
+            beginSession(plan, instruction: prompt, scope: .application(target))
+        }
+    }
+
+    private func beginSession(_ plan: TaskPlan, instruction: String, scope: Scope, applications: [Target] = []) {
+        guard !Task.isCancelled else { return }
+        openingTask = nil
+        openingText = ""
+        if mode.acts && !plan.controls { mode = mode.isBackground ? .follow : .watch }
+        self.scope = scope
+        activeApplications = applications
+        startSession(plan.mission(instruction, override: feedback), listOverview: plan.preferences.listOverview)
+        if monitor.active {
+            prompt = instruction
+            followUp = ""
+        }
+    }
+
+    private func startSession(_ mission: Mission, listOverview: Bool) {
         idleStatus = "未启动"
         do {
             let endpoint = try Endpoint(address, model: model)
@@ -546,7 +562,6 @@ final class Desk {
             let client = ModelClient(endpoint: endpoint, settings: modelSettings) { [weak monitor] event in
                 monitor?.received(event)
             }
-            let mission = Mission(instruction.trimmingCharacters(in: .whitespacesAndNewlines), feedback: feedback)
             let scriptEnabled = decisions.scriptEnabled
             let screener: Reviewer?
             let reviewer: Reviewer?
@@ -565,7 +580,9 @@ final class Desk {
                     mission, scope: scope, mode: mode, reading: reading, client: client,
                     scriptEnabled: scriptEnabled, screen: screener, review: reviewer)
             } else {
-                let source = ScopeReader(scope, mode: mode, reading: reading, instruction: instruction)
+                let source = ScopeReader(
+                    scope, mode: mode, reading: reading, applications: activeApplications,
+                    listOverview: listOverview)
                 monitor.start(
                     mission, source: source, target: scope.label,
                     resume: monitor.session.status == .paused, scriptEnabled: scriptEnabled,
@@ -595,7 +612,7 @@ final class Desk {
     func stop() {
         idleStatus = opening || monitor.active || monitor.session.status == .paused ? "已停止" : "待命"
         cancelOpening()
-        keepControl = false
+        activeApplications = []
         monitor.stop()
         showsTurns = false
         followUp = ""

@@ -10,7 +10,7 @@
 
 ## 下载安装包
 
-1. 打开 [v0.1.2 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.2)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.2-macos-arm64.dmg](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.2/Deep-Dark-Dive-v0.1.2-macos-arm64.dmg) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.2/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
+1. 打开 [v0.1.3 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.3)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.3-macos-arm64.dmg](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.3/Deep-Dark-Dive-v0.1.3-macos-arm64.dmg) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.3/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
 2. 安装包和校验文件均由 GitHub Actions 生成。把两个文件放在同一目录。假设文件在「下载」目录，在终端执行以下命令。
 
    ```bash
@@ -74,7 +74,7 @@
 | 窗口列表只有编号或找不到目标 | 先恢复窗口，移到当前桌面，点刷新。系统可能隐藏未授权的窗口标题 |
 | 前台操作提示窗口未在最前面 | 在「整个桌面 → 前台操作」中写「打开应用名，查看当前进度」即可自动切换。若已指定窗口，则需让它位于前台。只接收提醒也可直接选择「后台观察」 |
 | 启动后显示「等待新内容」 | 观察仍在运行。当前回答没有通过检查，可点「逐轮回看」查看原因。目标有新内容时会再次判断 |
-| 操作完成后不再提醒 | 操作有结束目标。持续关注请用观察模式。看到「改用后台观察并开始」时，点击即可在只读模式下继续留意 |
+| 操作完成后不再提醒 | 操作有结束目标。持续关注请用观察模式。只要求查看时，主脑会在启动后切到对应的只读观察 |
 | 权限已开，但仍显示不可用 | 确认授权的是正在运行的那一份应用。退出重开后再检查。更换签名或更新临时签名包后可能要重新授权 |
 | 「测试主脑」失败或返回 HTTP 400 | 确认接口基址、端口、模型名和模型加载状态。若接口拒绝思考参数，在「主脑」里将思考强度改为「跟随接口」再试 |
 | 文字可用，看图失败 | 确认模型和后端都支持图片输入，已开启视觉能力，并已授权屏幕录制。仅支持文本时用「仅 AX」 |

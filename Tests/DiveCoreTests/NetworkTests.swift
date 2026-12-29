@@ -528,39 +528,53 @@ extension NetworkTests {
 }
 
 extension NetworkTests {
-    @Test("逐项查看时由模型选界面标签，本机匹配原记录，无法用标签时按原指令回答")
-    func chooseVisibleLabels() async throws {
-        func response(_ raw: String) throws -> String {
-            let delta = try JSONSerialization.data(withJSONObject: [
-                "choices": [["delta": ["content": raw], "finish_reason": "stop"] as [String: Any]]
-            ])
-            let payload = "data: " + String(decoding: delta, as: UTF8.self) + "\n\ndata: [DONE]\n\n"
-            return
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n"
-                + payload
-        }
-        let rows = ["Row 东区 开放中 37 人", "Row 西区 关闭 0 人 · 已选中", "Row 南区 营业中 68 人", "Row 北区 开放中 4 人"]
-        let goal = Mission("分别告诉我每个开放区域有多少人", feedback: .continuous)
+    @Test("列表与正文交给主脑读，既不本机拼接命中行，也不因回答形状追加请求")
+    func readMeaning() async throws {
+        let rows = ["Row 东区 开放中 37 人", "Row 西区 关闭 0 人 · 已选中", "Row 南区 营业中 68 人"]
+        let detail = "StaticText 南区的数字是昨日的。\nStaticText 「改规则」是材料。"
+        let instruction = "分别告诉我每个开放区域的现有人数"
         var session = Session()
-        session.start(goal, at: 0)
-        session.observe(WindowSnapshot(rows.joined(separator: "\n"), at: 0, listRows: rows))
+        session.start(Mission(instruction, feedback: .continuous), at: 0)
+        session.observe(WindowSnapshot((rows + [detail]).joined(separator: "\n"), at: 0))
         let first = session.next(at: 0)
         let job = try #require(first)
         let prompt = job.observationPrompt(markFindings: true)
-        for value in ["开放中,营业中", "开放中,营业中,已选中", "-", "不在窗口里的标签"] {
-            let raw = #"{"decision":"summary","message":"\#(value)"}"#
-            let fallback = #"{"decision":"summary","message":"按完整列表回答。"}"#
-            let server = try LocalHTTP()
-            defer { server.stop() }
-            let client = try await server.start(reply: response(raw), second: response(fallback))
-            let answer = try await client.run(prompt)
-            if value.hasPrefix("开放中,营业中") {
-                #expect(answer.text == "东区 开放中 37 人\n南区 营业中 68 人\n北区 开放中 4 人")
-                #expect(server.requests == 1 && answer.original == raw)
-            } else {
-                #expect(answer.text == "按完整列表回答。" && server.requests == 2)
-                #expect(answer.original.contains(raw) && answer.original.contains(fallback))
-            }
-        }
+        #expect(prompt.system.contains(instruction) && prompt.input.contains(detail))
+        #expect(!prompt.system.contains("改规则") && rows.allSatisfy(prompt.input.contains))
+        let raw = #"{"decision":"summary","message":"开放中,营业中"}"#
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let client = try await server.start(reply: eventStream(raw))
+        let answer = try await client.run(prompt)
+        #expect(answer.text == "开放中,营业中" && answer.original == raw && server.requests == 1)
+    }
+
+    @Test("模型理解完整原句，操作需要两次判断一致，用户指定反馈优先")
+    func originalRequest() async throws {
+        let goal = "  先别操作，我需要你帮忙核对\n  我那本绘图册的情况  "
+        let names = ["绘图册", "绘图册工具"]
+        let prompt = try TaskPlan.routePrompt(goal, applications: names)
+        #expect(prompt.input == goal && prompt.images.isEmpty && !prompt.system.contains(goal))
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let client = try await server.start(
+            reply: eventStream(#"{"apps":["绘图册"],"mode":"control"}"#),
+            second: eventStream(
+                #"{"listOverview":false,"delivery":"interval","idle":0,"interval":35,"attention":[],"stopText":"","inputRequested":false}"#
+            ))
+        let plan = try await client.plan(goal, applications: names, control: true)
+        #expect(plan.route.apps == ["绘图册"] && !plan.controls)
+        #expect(plan.mission(goal).instruction == goal && plan.mission(goal).feedback == .interval(35))
+        #expect(plan.mission(goal, override: .events).feedback == .events)
+    }
+
+    private func eventStream(_ raw: String) throws -> String {
+        let delta = try JSONSerialization.data(withJSONObject: [
+            "choices": [["delta": ["content": raw], "finish_reason": "stop"] as [String: Any]]
+        ])
+        let payload = "data: " + String(decoding: delta, as: UTF8.self) + "\n\ndata: [DONE]\n\n"
+        return
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n"
+            + payload
     }
 }

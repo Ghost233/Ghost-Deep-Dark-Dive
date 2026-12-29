@@ -37,6 +37,7 @@ package actor WindowReader: SampleSource {
     private let target: Target
     private let mode: ReadMode
     private let forControl: Bool
+    private let listOverview: Bool
     private var supplementing = false
     private var supplementalOCR = SupplementalOCR()
     private let ax = AccessibilityReader()
@@ -46,10 +47,11 @@ package actor WindowReader: SampleSource {
     private var cachedOCR = ""
     private var stopped = false
 
-    package init(target: Target, mode: ReadMode, forControl: Bool = false) {
+    package init(target: Target, mode: ReadMode, forControl: Bool = false, listOverview: Bool = false) {
         self.target = target
         self.mode = mode
         self.forControl = forControl
+        self.listOverview = listOverview && !forControl && mode != .visual
     }
 
     package func stop() {
@@ -93,7 +95,9 @@ package actor WindowReader: SampleSource {
             axIssue = problem
         }
         let visual = mode == .visual || (mode == .automatic && !reading.hasBody && !reading.secure)
-        let supplement = !forControl && reading.needsSupplement(mode: mode, screen: Permissions.screen)
+        let overview = listOverview && !visual ? reading.overview : nil
+        let supplement =
+            !forControl && overview == nil && reading.needsSupplement(mode: mode, screen: Permissions.screen)
         if supplementing != supplement {
             clearFrame()
             supplementing = supplement
@@ -104,7 +108,11 @@ package actor WindowReader: SampleSource {
         if reading.partial { notes.append("AX 仅读取部分内容") }
         if reading.clippedRows { notes.append("未计入被裁切的列表行") }
         if reading.secure { notes.append("已跳过安全输入框") }
-        if !reading.text.isEmpty {
+        if let overview {
+            parts.append(overview)
+            source.append("AX")
+            notes.append("主脑选择了列表概览，未展开详情")
+        } else if !reading.text.isEmpty {
             parts.append(reading.text)
             source.append("AX")
         }
@@ -178,8 +186,7 @@ package actor WindowReader: SampleSource {
             jpeg: image, coverage: notes.joined(separator: " · "),
             hasTextEvidence: image == nil || reading.hasBody,
             recurringMotion: mode == .visual && visualChanged && reading.hasBody && difference.recurringMotion,
-            windowIDs: [target.id],
-            listRows: forControl ? [] : reading.lines.filter { $0.hasPrefix("Row ") })
+            windowIDs: [target.id])
         return Sample(
             observation: observation, window: title, readTime: ProcessInfo.processInfo.systemUptime - start,
             nodes: reading.lines.count, visualChanged: visualChanged)

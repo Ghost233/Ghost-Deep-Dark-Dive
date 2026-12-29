@@ -149,7 +149,7 @@ final class WatchAudit {
     {
         guard let target = Target.uniqueApplication(app, in: Target.windows()) else { throw CaptureProblem.gone }
         log("BOUND instance=\(target.instance != nil) launchDate=\(target.launched != nil) mode=\(mode.rawValue)")
-        let source = ScopeReader(.application(target), mode: .follow, reading: mode, instruction: goal)
+        let source = ScopeReader(.application(target), mode: .follow, reading: mode)
         let monitor = Monitor()
         let token = NotificationCenter.default.addObserver(
             forName: windowContentChanged, object: nil, queue: .main

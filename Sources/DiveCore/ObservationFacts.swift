@@ -36,7 +36,7 @@ extension Analysis {
         guard !initial, mission.feedback == .continuous, !retrospective, !textRecovery, !pastSignal,
             quietSeconds == nil, followUp == nil, transientSignals.isEmpty, !appended,
             observation.source == "AX", observation.images.isEmpty, observation.windowIDs.count == 1,
-            !Mission.requestsEveryChange(mission.instruction), !mission.tracksVisualDetails,
+            !mission.requestsEveryChange, !mission.tracksVisualDetails,
             !mission.requiresExactFormat, old.count == new.count, let header = old.first,
             header.hasPrefix("【"), header.hasSuffix("】"), let split = header.range(of: " · ")
         else { return nil }
@@ -105,7 +105,7 @@ extension Analysis {
         guard mission.feedback == .continuous, followUp == nil, quietSeconds == nil,
             transientSignals.isEmpty, oscillation == nil, observation.hasTextEvidence,
             observation.localStatus == nil, observation.images.count <= 1, observation.windowIDs.count <= 1,
-            !Mission.requestsEveryChange(mission.instruction),
+            !mission.requestsEveryChange,
             !mission.requiresExactFormat,
             !mission.tracksVisualDetails,
             !answer.isEmpty, answer.utf8.count <= 4096,
@@ -267,29 +267,6 @@ extension Analysis {
         guard let parts = unseenParts(in: answer), !parts.isEmpty else { return nil }
         let remaining = parts.joined(separator: "；")
         return directFacts(in: remaining, excluding: []) == remaining ? remaining : nil
-    }
-
-    /// An exact row previously published for this request establishes relevance without another model call.
-    package var confirmedItemChange: String? {
-        guard mission.itemized, !retrospective, observation.source == "AX", observation.images.isEmpty,
-            Feedback.suggested(mission.instruction) == .continuous,
-            !mission.hasNumericConstraint,
-            let change = singleChange, change.numeric, let to = change.after
-        else { return nil }
-        let (before, after) = observation.comparisonLines(from: previousText, for: mission)
-        guard let i = before.indices.first(where: { before[$0] != after[$0] }) else { return nil }
-        let old = Self.factKey(before[i], ax: true)
-        let new = Self.factKey(after[i], ax: true)
-        guard new.hasSuffix(to),
-            recent.contains(where: { message in
-                message.split(whereSeparator: \.isNewline).contains { line in
-                    let text = String(line)
-                    return Self.factKey(text) == old || Self.reading(in: text)?.new == old
-                }
-            })
-        else { return nil }
-        let fact = String(new.dropLast(to.count)) + change.label
-        return directFacts(in: fact, excluding: []) == fact ? fact : nil
     }
 
     static func factKey(_ line: String, ax: Bool = false) -> String {

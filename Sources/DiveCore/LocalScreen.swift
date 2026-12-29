@@ -22,7 +22,10 @@ extension DecisionInput {
         let claimsCompletion = kind == .completion || (kind == .claim && Analysis.declaresCompletion(answer))
         let evidenceText = kind == .completion ? action?.target ?? "" : current.text
         var input: [String: Any] = [
-            "task": task, "answer": answer, "current": current.text, "evidence": evidence,
+            "answer": answer, "current": current.text, "evidence": evidence,
+            "controlAuthorized": controlAuthorized, "stopText": stopText,
+            "numberOnly": attention.contains(.numberOnly), "estimate": attention.contains(.estimate),
+            "calculation": attention.contains(.calculation),
             "changesOnly": changesOnly, "hasImage": !current.images.isEmpty,
             "summary": continuous && history == nil && kind == .claim,
             "action": action?.kind.rawValue ?? "", "target": action?.target ?? "",

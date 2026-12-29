@@ -105,13 +105,4 @@ enum DesktopLayout {
         }
         return visible
     }
-
-    static func mentioned(in goal: String, names: [String]) -> [String] {
-        func key(_ name: String) -> String { name.lowercased().filter { $0.isLetter || $0.isNumber } }
-        let text = key(goal)
-        return names.filter {
-            let name = key($0)
-            return name.count >= (name.utf8.count == name.count ? 4 : 2) && text.contains(name)
-        }
-    }
 }

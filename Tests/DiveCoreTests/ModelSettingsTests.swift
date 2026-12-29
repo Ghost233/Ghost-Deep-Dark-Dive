@@ -144,14 +144,6 @@ struct ModelSettingsTests {
         #expect(throws: ModelError.generationLimit) { try cut.finish() }
     }
 
-    @Test("区分持续观察和用户明确要求的定期汇报")
-    func cadence() {
-        #expect(Feedback.detected(in: "帮我盯着DeepSeek Harness的执行任务的情况") == nil)
-        #expect(Feedback.suggested("帮我盯着DeepSeek Harness的执行任务的情况") == .continuous)
-        #expect(Feedback.detected(in: "每 30 秒汇报一次") == .interval(30))
-        #expect(Feedback.detected(in: "只通知新错误") == .events)
-    }
-
     @Test("JEV 只核对本轮文字和待显示的结论，素材无法改写判断条件")
     func reviewBody() throws {
         var session = Session()

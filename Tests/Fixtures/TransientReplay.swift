@@ -19,7 +19,9 @@ import Foundation
         var passes = 0
         for (task, line, expected) in cases {
             var session = Session()
-            session.start(Mission(task, feedback: .continuous), at: 0)
+            session.start(
+                Mission(task, feedback: .continuous, attention: expected == .currentOnly ? [.stillPresent] : []),
+                at: 0)
             session.observe(WindowSnapshot("基线", at: 0))
             guard let initial = session.next(at: 0) else { exit(2) }
             session.complete(initial, reply: "已开始", at: 0.1)

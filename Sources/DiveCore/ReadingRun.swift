@@ -43,7 +43,7 @@ struct ReadingHistory {
         let last = current
         current = nil
         guard mission.feedback == .continuous || mission.feedback == .events,
-            !Mission.requestsEveryChange(mission.instruction),
+            !mission.requestsEveryChange,
             now.sameScope(as: before), before.hasTextEvidence, now.hasTextEvidence,
             before.images.isEmpty && now.images.isEmpty || now.canSeparateText(for: mission),
             before.localStatus == nil && now.localStatus == nil

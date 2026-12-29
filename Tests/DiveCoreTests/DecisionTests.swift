@@ -271,7 +271,9 @@ extension DecisionTests {
                 return .clear
             }, review: scenario == "关闭复核" ? nil : review,
             infer: { job, _ in
-                _ = try await monitor.verify(job, candidate: step.reason, action: step, verifiedButton: true)
+                _ = try await monitor.verify(
+                    job, candidate: step.reason, action: step, verifiedButton: true,
+                    controlAuthorized: scenario != "只读")
                 Issue.record("不应发出操作或确认完成")
                 throw ModelError.invalidTool
             })

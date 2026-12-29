@@ -73,6 +73,9 @@ package struct DecisionInput: Sendable {
     }
 
     package let task: String
+    let attention: Set<Mission.Attention>
+    let stopText: String
+    let controlAuthorized: Bool
     package let evidence: String
     package let answer: String
     package let kind: Kind
@@ -83,9 +86,13 @@ package struct DecisionInput: Sendable {
 
     package init(
         task: String, evidence: String, answer: String, kind: Kind = .claim, changesOnly: Bool = false,
-        history: String? = nil, visual: SharedImages? = nil, change: ReadingChange? = nil
+        history: String? = nil, visual: SharedImages? = nil, change: ReadingChange? = nil,
+        attention: Set<Mission.Attention> = [], stopText: String = "", controlAuthorized: Bool = false
     ) {
         self.task = task
+        self.attention = attention
+        self.stopText = stopText
+        self.controlAuthorized = controlAuthorized
         self.evidence = evidence
         self.answer = answer
         self.kind = kind

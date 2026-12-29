@@ -10,7 +10,6 @@ struct ScriptInspector: View {
     @Bindable var desk: Desk
     @State private var selected = 0
     @State private var results: [Int: ScriptExample.Result] = [:]
-    @State private var task = ""
     @State private var previous = ""
     @State private var evidence = ""
     @State private var proposal = ""
@@ -88,13 +87,13 @@ struct ScriptInspector: View {
                                 .buttonStyle(.borderedProminent)
                             outcome(results[selected], compare: true)
                         } else {
-                            field("模拟指令", $task)
+                            Text("自填样例只检查取样和提议，不解析任务指令。").font(.callout).foregroundStyle(.secondary)
                             field("上一次取样（可选）", $previous)
                             field("本次取样", $evidence)
                             field("模拟主脑提议", $proposal)
                             let before = previous.trimmingCharacters(in: .whitespacesAndNewlines)
                             let example = ScriptExample(
-                                "自填", task, evidence, proposal, previous: before.isEmpty ? nil : previous)
+                                "自填", "", evidence, proposal, previous: before.isEmpty ? nil : previous)
                             if !before.isEmpty {
                                 line("引擎核对的变化", example.input.change?.label ?? "未找到可单独比较的变化行，跳过方向判断。")
                             }
@@ -102,7 +101,7 @@ struct ScriptInspector: View {
                                 manual = example.run()
                             }.buttonStyle(.borderedProminent)
                                 .disabled(
-                                    [task, evidence, proposal].contains {
+                                    [evidence, proposal].contains {
                                         $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                     })
                             outcome(manual, compare: false)

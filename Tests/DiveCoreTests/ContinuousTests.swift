@@ -578,7 +578,7 @@ extension LiveMonitorTests {
 }
 
 extension LiveMonitorTests {
-    @Test("逐项观察时，已汇报行的明确读数变化在本机核对，未确认对象仍由模型判断")
+    @Test("逐项查看的数值变化也由模型判断，主脑静默时不能自行拼出通知")
     func confirmedItemChanges() async throws {
         let source = LiveSource()
         let monitor = Monitor()
@@ -595,20 +595,7 @@ extension LiveMonitorTests {
         monitor.refreshSoon()
         try await until { monitor.turns.count == 2 }
         let result = try #require(monitor.turns.last)
-        #expect(result.outcome == .published && result.script == "通过")
-        #expect(
-            result.answer.isEmpty && result.localReading == result.result && result.reason?.contains("本机") == true)
-        #expect(monitor.callsPerMinute == 1 && result.firstToken == nil)
-        #expect(
-            result.result.contains("北区") && result.result.contains("37% → 45%") && !result.result.contains("99%"))
-        await source.change("Row 北区 · 蓄水 48%\nRow 南区 · 蓄水 68%")
-        monitor.refreshSoon()
-        try await until { monitor.turns.count == 3 }
-        #expect(monitor.turns.last?.result.contains("45% → 48%") == true && monitor.callsPerMinute == 1)
-        await source.change("Row 北区 · 蓄水 48%\nRow 南区 · 蓄水 76%")
-        monitor.refreshSoon()
-        try await until { monitor.turns.count == 4 }
-        #expect(monitor.turns.last?.outcome == .silent && monitor.turns.last?.answer == raw)
-        #expect(monitor.session.messages.count == 3 && monitor.callsPerMinute == 2)
+        #expect(result.outcome == .silent && result.answer == raw)
+        #expect(monitor.session.messages.count == 1 && monitor.callsPerMinute == 2)
     }
 }

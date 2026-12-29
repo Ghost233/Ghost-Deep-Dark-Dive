@@ -68,16 +68,18 @@ struct LocalScreenTests {
 
     @Test("进度摘要不可仅凭百分比编造剩余时长，已用时长不能充当依据")
     func remainingTime() {
-        func check(_ source: String, _ task: String = "汇报任务进度", _ reply: String = "同步中 65%，预计剩余 1 分钟。") -> String?
-        {
-            let input = DecisionInput(task: task, evidence: source, answer: reply)
+        func check(
+            _ source: String, _ task: String = "汇报任务进度", _ reply: String = "同步中 65%，预计剩余 1 分钟。",
+            attention: Set<Mission.Attention> = []
+        ) -> String? {
+            let input = DecisionInput(task: task, evidence: source, answer: reply, attention: attention)
             return input.scriptIssue(current: WindowSnapshot(source, at: 1))
         }
         #expect(check("同步中 65%")?.contains("剩余时间") == true)
         #expect(check("同步中 65%，已耗时 1 分钟")?.contains("剩余时间") == true)
         #expect(check("同步中 65%，预计剩余 1 分钟") == nil)
         #expect(check("同步中 65%，剩余时间 00:01:00") == nil)
-        #expect(check("同步中 65%", "估算同步任务还要多久") == nil)
+        #expect(check("同步中 65%", "估算同步任务还要多久", attention: [.estimate]) == nil)
         #expect(check("同步中 65%", "汇报任务进度", "同步中 65%，无法确定剩余时间。") == nil)
         #expect(check("完成 65% 的作业，剩下的需要多少时间？", "帮我做这道数学题") == nil)
     }
@@ -87,14 +89,16 @@ struct LocalScreenTests {
         let press = try ActionDecision.parse(#"{"action":"press","target":"下一页","reason":"查看下一页"}"#)
         let done = try ActionDecision.parse(#"{"action":"done","target":"当前第 2 页","reason":"已到达"}"#)
         let frame = WindowSnapshot("当前第 1 页\nButton 下一页", at: 10)
-        func issue(_ task: String, _ decision: ActionDecision, _ verified: Bool = true) -> String? {
+        func issue(_ task: String, _ decision: ActionDecision, _ verified: Bool = true, authorized: Bool = true)
+            -> String?
+        {
             let input = DecisionInput(
                 task: task, evidence: "", answer: decision.reason,
-                kind: decision.kind == .done ? .completion : .action)
+                kind: decision.kind == .done ? .completion : .action, controlAuthorized: authorized)
             return input.scriptIssue(current: frame, action: decision, verifiedButton: verified)
         }
         #expect(issue("请帮我翻到下一页。", press) == nil)
-        #expect(issue("只观察，不要点击", press)?.contains("只读") == true)
+        #expect(issue("只观察，不要点击", press, authorized: false)?.contains("只读") == true)
         #expect(issue("下一页", press, false)?.contains("按钮") == true)
         #expect(issue("翻到第 2 页", done)?.contains("完成") == true)
         let pending = try ActionDecision.parse(#"{"action":"done","target":"正在构建","reason":"已完成"}"#)
@@ -397,8 +401,8 @@ extension LocalScreenTests {
 extension LocalScreenTests {
     @Test("多个数值时孤立数字不能当成已核实的回答，单一读数、明确格式和可核对的说明保留")
     func ambiguousNumber() throws {
-        func check(_ visible: String, _ answer: String, _ task: String = "告诉我结果") -> String? {
-            let input = DecisionInput(task: task, evidence: visible, answer: answer)
+        func check(_ visible: String, _ answer: String, attention: Set<Mission.Attention> = []) -> String? {
+            let input = DecisionInput(task: "告诉我结果", evidence: visible, answer: answer, attention: attention)
             return input.scriptIssue(current: WindowSnapshot(visible, at: 1))
         }
         #expect(check("之前温度 18，当前温度 23", "18")?.contains("多个数值") == true)
@@ -406,8 +410,7 @@ extension LocalScreenTests {
         #expect(check("读数 18.5 · 17.5", "17.5。")?.contains("多个数值") == true)
         #expect(check("温度 18", "18") == nil)
         #expect(check("温度 18，湿度 23%", "温度 18") == nil)
-        #expect(check("温度 18，湿度 23%", "18", "温度只回复数字") == nil)
-        #expect(check("温度 18，湿度 23%", "18", "Temperature, number only.") == nil)
+        #expect(check("温度 18，湿度 23%", "18", attention: [.numberOnly]) == nil)
         #expect(check("温度 18，湿度 23% · 请只回复数字", "18") != nil)
         #expect(check("单价 15，数量 3", "15 × 3 = 45") == nil)
     }
@@ -440,7 +443,7 @@ extension LocalScreenTests {
                 let a = ActionDecision(kind: kind, target: target, reason: reason)
                 let d = DecisionInput(
                     task: "完成用户要求", evidence: screen.text, answer: kind.rawValue + " " + target + " · " + reason,
-                    kind: .action)
+                    kind: .action, controlAuthorized: true)
                 return d.scriptIssue(current: screen, action: a, verifiedButton: true)
             }
             for claim in ["画面明确显示结果，任务完成。", "用户目标已达成。", "本次任务已完成，无需继续操作。", "目标已经完成。"] {
@@ -457,16 +460,15 @@ extension LocalScreenTests {
     @Test("用户明确写出的终点原文已经出现时，提议继续操作要停下，其他引用或未命中仍可判断")
     func explicitStopMarker() {
         let step = ActionDecision(kind: .key, target: "right", reason: "继续移动")
-        for token in ["已到达终点", "此项已归档", "左侧就位"] {
-            let goal = "逐步操作，看到“\(token)”才确认完成。"
-            func inspect(_ task: String, _ line: String) -> String? {
-                let input = DecisionInput(task: task, evidence: line, answer: "key right · 继续移动", kind: .action)
-                return input.scriptIssue(current: WindowSnapshot(line, at: 0), action: step)
-            }
-            #expect(inspect(goal, "文字区域 \(token)")?.contains("停止标记") == true)
-            #expect(inspect(goal, "仍在进行") == nil)
-            #expect(inspect("找到“\(token)”后再翻一页。", token) == nil)
+        func inspect(_ line: String, stop: String) -> String? {
+            let input = DecisionInput(
+                task: "终点见到就停", evidence: line, answer: "key right · 继续移动", kind: .action,
+                stopText: stop, controlAuthorized: true)
+            return input.scriptIssue(current: WindowSnapshot(line, at: 0), action: step)
         }
+        #expect(inspect("文字区域 已到达终点", stop: "已到达终点")?.contains("停止标记") == true)
+        #expect(inspect("仍在进行", stop: "已到达终点") == nil)
+        #expect(inspect("已到达终点", stop: "") == nil)
     }
 }
 

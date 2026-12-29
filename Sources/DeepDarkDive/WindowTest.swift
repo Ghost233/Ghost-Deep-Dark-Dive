@@ -281,7 +281,7 @@ enum WindowTest {
             throw CaptureProblem.empty
         }
         print(String(format: "实际文字更新识别通过 · %.3f s", updated.readTime))
-        let scope = ScopeReader(.window(selected), mode: .follow, reading: .automatic, instruction: "观察")
+        let scope = ScopeReader(.window(selected), mode: .follow, reading: .automatic)
         let before = try await scope.sample().observation
         guard before.text.contains("75") else { throw CaptureProblem.empty }
         try input.fileHandleForWriting.write(contentsOf: Data("hide\n".utf8))

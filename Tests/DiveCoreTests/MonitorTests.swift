@@ -368,7 +368,8 @@ extension MonitorTests {
         defer { monitor.stop() }
         var seen = [Notice]()
         monitor.show = { seen.append($0) }
-        monitor.start(Mission(task, feedback: .suggested(task)), source: Board(), scriptEnabled: true) { job, _ in
+        monitor.start(Mission(task, feedback: .events, idleSeconds: 1), source: Board(), scriptEnabled: true) {
+            job, _ in
             if !job.initial { #expect(job.evidence.contains("连续 1 秒没有变化")) }
             return Inference(
                 text: job.initial ? "@silent" : "@event idle-1\n已连续 1 秒没有变化。", firstToken: nil, total: 0)

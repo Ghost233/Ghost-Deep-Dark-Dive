@@ -212,22 +212,6 @@ struct SessionTests {
         #expect(s.status == .observing)
     }
 
-    @Test("默认持续反馈，只有明确要求定期汇报才分段，条件通知可静默")
-    func pastedPrompt() {
-        #expect(Feedback.suggested("帮我盯着 DeepSeek Harness 的执行任务的情况") == .continuous)
-        #expect(Feedback.suggested("本机大概需要 10 秒，帮我盯着进度") == .continuous)
-        #expect(Feedback.suggested("每 10 秒检查任务，随时告诉我变化") == .continuous)
-        #expect(Feedback.suggested("每隔 15 秒总结一次，最近 100 条") == .interval(15))
-        #expect(Feedback.suggested("请每两分钟发一次状态") == .interval(120))
-        #expect(Feedback.suggested("每10秒检查，有新报错才通知") == .events)
-        #expect(Feedback.suggested("盯着这个终端，出现新报错就解释可能原因。") == .events)
-        #expect(Feedback.suggested("页面有新题只答一次，不帮我提交。") == .events)
-        #expect(Feedback.suggested("帮我盯着任务，解释可能原因。") == .continuous)
-        #expect(Feedback.suggested("帮我盯着任务，只在连续两分钟没有进展时提醒我。") == .events)
-        #expect(Feedback.suggested("盯着这个页面，有新题就把答案显示在浮窗里") == .events)
-        #expect(Feedback.suggested("每 0 秒总结") == .continuous)
-    }
-
     @Test("持续有日志时，本周期的摘要标明采集时间，新增行留给下一周期，不重复积压")
     func busyWindow() throws {
         var s = Session()
