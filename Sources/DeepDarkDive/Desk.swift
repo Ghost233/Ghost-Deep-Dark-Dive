@@ -18,7 +18,14 @@ enum SettingsPage: String, CaseIterable {
 final class Desk {
     let monitor = Monitor(keepTurnsAfterStop: true)
     var targets: [Target] = []
-    var scope: Scope = .desktop { didSet { if oldValue != scope { editing() } } }
+    var scope: Scope = .desktop {
+        didSet {
+            if oldValue != scope {
+                keepControl = false
+                editing()
+            }
+        }
+    }
     // Consent is scoped to this process. Returning to observation also cancels any pending action.
     var experimentalControls = false {
         didSet {
@@ -39,6 +46,7 @@ final class Desk {
     var prompt = "" {
         didSet {
             guard oldValue != prompt else { return }
+            keepControl = false
             if monitor.session.mission?.instruction != prompt {
                 if monitor.session.status == .paused { stop() } else { editing() }
             }
@@ -168,6 +176,14 @@ final class Desk {
         }
     }
 
+    var deliveryHint: String {
+        switch replyMode {
+        case .automatic: "本次按「\(feedback.label)」反馈"
+        case .continuous: "有新内容时更新"
+        case .events: "只提醒新事件"
+        }
+    }
+
     var canFollowUp: Bool {
         monitor.active && !mode.acts && !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -184,14 +200,35 @@ final class Desk {
         didStart()
     }
 
+    // Only the user's own text may suggest a safer start. The button names the switch before it happens.
+    var keepControl = false
+    var startMode: RunMode {
+        guard mode.acts, !keepControl else { return mode }
+        let request = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            request.contains(
+                /^(?:(?:请)?(?:帮我)?(?:持续|一直|只|仅)?(?:观察|盯着|留意|监控|关注)|(?i:(?:please )?(?:watch|monitor|keep an eye on)\b))/
+            ), !request.contains(/点击|按下|方向键|翻页|通关|操作按钮|(?i:\b(?:click|press|play)\b)/)
+        else { return mode }
+        return mode.isBackground ? .follow : .watch
+    }
+
+    func useStartMode() {
+        mode = startMode
+    }
+
     var hint: String {
-        switch (scope, mode) {
+        if startMode != mode {
+            let scopeHint = scope == .desktop ? "如只看一个应用，请从「整个桌面」选中它。" : ""
+            return "这条指令像是持续观察。切换后只回文字，提醒后会继续观察。" + scopeHint
+        }
+        return switch (scope, mode) {
         case (.desktop, .watch): "查看所有显示器当前可见的内容。被遮挡的任务请用后台观察。"
         case (.desktop, .follow): "按任务中的应用名读取被遮挡的窗口。没有匹配时会读取当前空间前 8 个窗口。"
         case (_, .watch): "仅在目标位于前台时读取。切到别的应用后等待，切回来自动继续。"
-        case (_, .follow): "其他应用可以留在前台。目标被遮挡时继续读取，不自动切换焦点。"
-        case (_, .drive): "向前台目标发方向键或按导航按钮。移动鼠标、打字或按 Esc 可接管。"
-        case (_, .background): "只向目标应用发送方向键或按导航按钮。不会挪动鼠标。按 Esc 暂停。"
+        case (_, .follow): "其他应用可以留在前台。目标被遮挡时继续读取，不会把它切到前台。"
+        case (_, .drive): "目标窗口必须在最前面。移动鼠标或打字会暂停操作。"
+        case (_, .background): "只向指定目标发送方向键或按导航按钮，操作该应用时自动暂停。"
         }
     }
 
@@ -207,13 +244,14 @@ final class Desk {
             return "仅 AX 需要指定应用。要看整个桌面，请选择自动或图文。"
         }
         if needsScreen && !canReadPixels { return "需要屏幕录制权限，才能查看当前画面。" }
-        if (reading == .ax || mode.acts) && !canReadAX { return "请先允许辅助功能，以便核对窗口和控件。" }
-        if mode.acts && !canInterrupt { return "需要输入监控权限，确保你能随时接管。" }
+        if (reading == .ax || startMode.acts) && !canReadAX { return "请先允许辅助功能，以便核对窗口和控件。" }
+        if startMode.acts && !canInterrupt { return "需要输入监控权限，确保你能随时接管。" }
         if !canReadAX && !canReadPixels { return "请先启用辅助功能或屏幕录制。" }
         return nil
     }
 
     var actionTitle: String {
+        if startMode != mode { return "改用" + startMode.rawValue + "并开始" }
         if mode.acts { return "开始" + mode.rawValue + "（实验性）" }
         if monitor.session.status == .paused { return "继续观察" }
         return "开始观察"
@@ -376,6 +414,7 @@ final class Desk {
 
     func start() {
         guard !showsWelcome, ready, !checking, availableModes.contains(mode) else { return }
+        useStartMode()
         do {
             let endpoint = try Endpoint(address, model: model)
             guard !Permissions.locked else { throw CaptureProblem.locked }
@@ -438,6 +477,7 @@ final class Desk {
     }
 
     func stop() {
+        keepControl = false
         monitor.stop()
         showsTurns = false
         followUp = ""

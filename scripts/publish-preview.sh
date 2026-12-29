@@ -42,14 +42,14 @@ awk -v tag="$TAG" '
 grep -q '[^[:space:]]' changes.md
 cat changes.md >> notes.md
 
-if gh release view "$TAG" --json isPrerelease,isImmutable,assets > metadata.json; then
+if gh release view "$TAG" --json isPrerelease,isImmutable > metadata.json; then
     jq -e '.isPrerelease and (.isImmutable | not)' metadata.json > /dev/null
 else
     gh release create "$TAG" --verify-tag --target "$SOURCE_COMMIT" --draft --prerelease \
         --title "Deep Dark Dive $TAG 预览版" --notes-file notes.md
 fi
 
-# Read the image back before replacing the checksum or retiring the previous ZIP.
+# Verify the uploaded image before replacing the checksum.
 gh release upload "$TAG" "$image" --clobber
 gh release download "$TAG" --pattern "$image" --dir check
 cmp "$image" "check/$image"
@@ -58,7 +58,4 @@ gh release download "$TAG" --pattern SHA256SUMS.txt --dir check
 cmp SHA256SUMS.txt check/SHA256SUMS.txt
 (cd check && shasum -a 256 -c SHA256SUMS.txt)
 gh release edit "$TAG" --verify-tag --prerelease --latest=false --draft=false --notes-file notes.md
-if jq -e --arg name "$base.zip" 'any(.assets[]?; .name == $name)' metadata.json > /dev/null; then
-    gh release delete-asset "$TAG" "$base.zip" --yes
-fi
 echo "[$TAG]($url/releases/tag/$TAG) · $SOURCE_COMMIT · SHA-256 $EXPECTED_SUM" >> "$GITHUB_STEP_SUMMARY"

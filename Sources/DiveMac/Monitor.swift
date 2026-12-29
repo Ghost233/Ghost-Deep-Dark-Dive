@@ -221,6 +221,7 @@ package final class Monitor {
     private var request: Task<Void, Never>?
     private var source: (any SampleSource)?
     private var control: ControlSession?
+    private var takeover: OperationTakeover?
     private let pollInterval: TimeInterval = 1
     private var readAfter: TimeInterval = 0
     private var readStarted: TimeInterval = 0
@@ -259,7 +260,8 @@ package final class Monitor {
         guard case .window(let target) = bound else { throw ActionError.changed }
         let run = try ControlSession(target: target, mode: mode)
         let source = ScopeReader(bound, mode: mode, reading: reading, instruction: mission.instruction)
-        try run.watchTakeover { [weak self] in self?.endControl(.interrupted) }
+        let keys = OperationTakeover(mode: mode) { [weak self] in self?.intervene($0) }
+        try keys.listen(to: target.pid)
         start(
             Mission(mission.instruction, feedback: .events), source: source, target: bound.label,
             scriptEnabled: scriptEnabled, screen: screen, review: review
@@ -277,6 +279,23 @@ package final class Monitor {
                 })
         }
         control = run
+        takeover = keys
+    }
+
+    func intervene(_ signal: OperationTakeover.Signal) {
+        switch signal {
+        case .manual:
+            endControl(.interrupted)
+        case .pause:
+            guard active else { return }
+            cancelWork(keepShortcut: true)
+            session.pause()
+            post(.problem, "按下 Esc，操作已暂停。连续按两次 Esc 可强制终止。")
+        case .stop:
+            guard session.status == .paused else { return }
+            stop()
+            post(.summary, "已强制终止操作。")
+        }
     }
 
     private func endControl(_ reason: ActionError) {
@@ -364,11 +383,14 @@ package final class Monitor {
         session.stop()
     }
 
-    private func cancelWork() {
+    private func cancelWork(keepShortcut: Bool = false) {
         finishTurn(.discarded)
         run = UUID()
         active = false
-        control?.cancel()
+        if !keepShortcut {
+            takeover?.cancel()
+            takeover = nil
+        }
         control = nil
         ticker?.cancel()
         readTask?.cancel()

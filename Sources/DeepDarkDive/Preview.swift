@@ -64,6 +64,10 @@ enum Preview {
             desk.showsWelcome = false
             try save(CommandView(desk: desk).frame(width: focus.width, height: focus.height), "command-min")
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "command")
+            let original = desk.prompt
+            desk.prompt = "只在出现新错误时提醒我"
+            try save(CommandView(desk: desk).frame(width: focus.width, height: 580), "automatic-events")
+            desk.prompt = original
             desk.settings = true
             desk.page = .access
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "access")
@@ -71,11 +75,14 @@ enum Preview {
             desk.scope = .application(target)
             desk.experimentalControls = true
             desk.mode = .background
+            try save(CommandView(desk: desk).frame(width: focus.width, height: 580), "suggest-watch")
+            desk.prompt = "翻到下一页，看到第 2 页就停止。"
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "operation")
             desk.settings = true
             desk.page = .access
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "settings")
             desk.experimentalControls = false
+            desk.prompt = original
             desk.mode = .watch
             desk.page = .defense
             desk.decisions = DecisionSettings(saved: nil, previous: nil, address: desk.address)
@@ -100,7 +107,9 @@ enum Preview {
             desk.page = .model
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "model")
             desk.modelSettings.effort = .low
-            desk.modelSettings.thinkingBudget = 48
+            desk.modelSettings.thinkingBudget = 735
+            desk.modelSettings.maxTokens = 6123
+            try save(CommandView(desk: desk).frame(width: focus.width, height: 580), "custom-tokens")
             desk.connection = "首字 0.74 秒 · 思考 48 token"
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "thinking")
             desk.modelSettings = .init()

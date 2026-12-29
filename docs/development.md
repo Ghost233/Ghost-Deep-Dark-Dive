@@ -11,7 +11,7 @@ git clone https://github.com/Ghost233/Ghost-Deep-Dark-Dive.git
 cd Ghost-Deep-Dark-Dive
 swift --version
 swift build
-swift test
+swift test --no-parallel
 ```
 
 只需要运行调试版本时，执行 `.build/debug/DeepDarkDive`。macOS 对命令行进程和应用包的权限判断可能不同。日常使用建议运行完整应用包。
@@ -31,7 +31,7 @@ swift test
 
 [预览版工作流](../.github/workflows/preview.yml)在推送 `v主版本.次版本.补丁号` 标签时运行。标签须与 `CFBundleShortVersionString` 对应，版本记录写在 [CHANGELOG.md](../CHANGELOG.md) 的同名版本小节。也可在 [Actions 页面](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/actions/workflows/preview.yml) 从 `main` 手动选择已有标签重新构建，不需要改写标签。
 
-macOS 托管运行器从标签导出应用源码，先执行 `swift test`，再用工作流所在提交的打包脚本生成并挂载验证 DMG。这样也能为引入工作流之前的标签打包。构建任务只读仓库。单独的发布任务下载同一次运行生成的文件，核对源码提交和 SHA-256，然后更新 GitHub 预发布、回下载核验附件。发布页附有构建记录。只上传 DMG 和校验文件，本机开发证书留在本机。
+macOS 托管运行器从标签导出应用源码，先执行 `swift test --no-parallel`，避免多组计时测试同时争用主线程，再用工作流所在提交的打包脚本生成并挂载验证 DMG。这样也能为引入工作流之前的标签打包。构建任务只读仓库。单独的发布任务下载同一次运行生成的文件，核对源码提交和 SHA-256，然后更新 GitHub 预发布、回下载核验附件。发布页附有构建记录。只上传 DMG 和校验文件，本机开发证书留在本机。
 
 ## 工程目录
 
@@ -54,7 +54,7 @@ bash -n scripts/publish-preview.sh
 plutil -lint Resources/Info.plist
 xcrun swift-format lint --strict --recursive Sources Tests scripts/icon.swift Package.swift
 swift build
-swift test
+swift test --no-parallel
 .build/debug/DeepDarkDive --verify-layout
 .build/debug/DeepDarkDive --verify-warning
 .build/debug/DeepDarkDive --verify-slow-panels

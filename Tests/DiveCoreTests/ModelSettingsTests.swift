@@ -80,6 +80,26 @@ struct ModelSettingsTests {
         #expect(fields["stream"] as? Bool == true)
     }
 
+    @Test("自定义上限接受整数并在请求中保留，调小总量只影响实际预算")
+    func customTokenLimits() throws {
+        var settings = ModelSettings()
+        settings.effort = .low
+        settings.thinkingBudget = try #require(ModelSettings.tokens(" 735 ", minimum: 0))
+        settings.maxTokens = try #require(ModelSettings.tokens("6,123", minimum: 128))
+        let fields = try body(settings)
+        #expect(fields["max_tokens"] as? Int == 6123)
+        #expect(fields["thinking_token_budget"] as? Int == 735)
+        settings.maxTokens = 600
+        #expect(try body(settings)["thinking_token_budget"] as? Int == 472)
+        #expect(settings.thinkingBudget == 735)
+        settings.maxTokens = 6123
+        #expect(settings.budget == 735)
+        #expect(ModelSettings.tokens("0", minimum: 0) == 0)
+        for value in ["", "127", "0", "-2", "12.5", "1,2", "1024x", "9223372036854775807"] {
+            #expect(ModelSettings.tokens(value, minimum: 128) == nil)
+        }
+    }
+
     @Test("默认明确关闭思考，开启后限定预算，保留最终回答空间")
     func budgets() throws {
         var settings = ModelSettings()

@@ -24,6 +24,14 @@ package struct ModelSettings: Codable, Equatable, Sendable {
 
     package init() {}
 
+    package static func tokens(_ text: String, minimum: Int) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.wholeMatch(of: /[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+/) != nil,
+            let count = Int32(trimmed.replacingOccurrences(of: ",", with: "")), count >= minimum
+        else { return nil }
+        return Int(count)
+    }
+
     // Reserve part of the generation limit for the answer.
     package var budget: Int {
         effort == .none || effort == .server ? 0 : max(0, min(thinkingBudget, maxTokens - 128))

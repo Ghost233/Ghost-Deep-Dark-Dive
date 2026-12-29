@@ -87,7 +87,7 @@ struct CommandView: View {
     @FocusState private var typing: Bool
     @State private var metricsVisible = false
 
-    private var tint: Color { desk.mode.acts ? .operation : .dive }
+    private var tint: Color { desk.startMode.acts ? .operation : .dive }
 
     var body: some View {
         if desk.showsWelcome {
@@ -247,9 +247,15 @@ struct CommandView: View {
 
     private var delivery: some View {
         HStack(spacing: 6) {
-            if desk.mode.acts {
+            if desk.startMode != desk.mode {
+                Image(systemName: "eye").foregroundStyle(tint)
+                Text("建议使用" + desk.startMode.rawValue).font(.callout)
+                Spacer()
+                Button("仍需操作") { desk.keepControl = true }.buttonStyle(.link)
+                    .help("保留操作模式。仍需按开始按钮，目标完成时会结束。")
+            } else if desk.mode.acts {
                 Image(systemName: "hand.raised.fill").foregroundStyle(tint)
-                Text("实验性操作 · 最多 20 步，无法确认时暂停。").font(.callout)
+                Text("最多 20 步 · Esc 暂停，连按两次强制终止").font(.callout)
                 Spacer()
             } else {
                 Image(systemName: desk.feedback == .events ? "bell" : "text.bubble")
@@ -259,13 +265,12 @@ struct CommandView: View {
                         ForEach(ReplyMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.inline)
                 } label: {
-                    Text(desk.feedback.label)
+                    Text(desk.replyMode.rawValue)
                 }.menuStyle(.borderlessButton).fixedSize()
-                    .accessibilityLabel("反馈方式，\(desk.feedback.label)")
+                    .accessibilityLabel("反馈方式，\(desk.replyMode.rawValue)")
                     .help("默认持续观察，有新信息时显示反馈。可以改为只在命中时提醒。")
                 Spacer()
-                Text(desk.feedback == .events ? "符合条件才提醒" : "跟随当前窗口").font(.callout).foregroundStyle(.secondary)
-                Image(systemName: "rectangle.topthird.inset.filled").foregroundStyle(.secondary)
+                Text(desk.deliveryHint).font(.callout).foregroundStyle(.secondary)
             }
         }.frame(height: 20)
     }
@@ -291,7 +296,9 @@ struct CommandView: View {
             }.frame(maxHeight: .infinity)
             Divider()
             VStack(spacing: 11) {
-                if !desk.mode.acts {
+                if desk.mode.acts {
+                    Text("Esc 暂停 · 连按两次 Esc 强制终止").font(.caption).foregroundStyle(.secondary)
+                } else {
                     HStack(spacing: 8) {
                         TextField("补充要求或追问…", text: $desk.followUp)
                             .textFieldStyle(.plain).focused($typing).onSubmit(desk.sendFollowUp)
@@ -322,7 +329,7 @@ struct CommandView: View {
                 Button(action: desk.start) {
                     HStack {
                         Spacer()
-                        Label(desk.actionTitle, systemImage: desk.mode.acts ? "hand.tap.fill" : "play.fill")
+                        Label(desk.actionTitle, systemImage: desk.startMode.acts ? "hand.tap.fill" : "play.fill")
                             .font(.system(size: 14, weight: .semibold))
                         Spacer()
                     }.overlay(alignment: .trailing) {
@@ -456,7 +463,7 @@ struct CommandView: View {
                     metricsVisible.toggle()
                 }.foregroundStyle(metricsVisible ? Color.dive : .secondary)
             } else {
-                Text(desk.mode.acts ? "实验性操作" : "本机 · 只读")
+                Text(desk.startMode.acts ? "实验性操作" : "本机 · 只读")
             }
             Menu {
                 if !desk.settings && desk.monitor.session.status == .stopped {

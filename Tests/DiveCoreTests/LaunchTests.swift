@@ -92,4 +92,61 @@ struct LaunchTests {
         #expect(!desk.checking && !desk.monitor.active)
         #expect(desk.targets.isEmpty)
     }
+
+    @Test("反馈菜单显示实际选择，自动判断另行显示；操作权限与读取模式独立")
+    func feedbackAndPermissions() {
+        let desk = Desk()
+        desk.canReadPixels = true
+        desk.canReadAX = true
+        desk.canInterrupt = false
+        desk.prompt = "帮我关注进展"
+        #expect(desk.replyMode.rawValue == "跟随提示词")
+        #expect(desk.deliveryHint.contains("持续输出"))
+        desk.prompt = "每 35 秒汇报一次"
+        #expect(desk.deliveryHint.contains("每 35 秒"))
+        desk.prompt = "只在出现新消息时提醒"
+        #expect(desk.deliveryHint.contains("仅命中时提醒"))
+        desk.replyMode = .continuous
+        #expect(desk.feedback == .continuous)
+        #expect(!desk.deliveryHint.contains("仅命中时提醒"))
+        desk.experimentalControls = true
+        #expect(desk.permissionHint == nil)
+        for mode in [RunMode.drive, .background] {
+            desk.mode = mode
+            #expect(desk.permissionHint?.contains("输入监控") == true)
+        }
+        desk.experimentalControls = false
+        #expect(desk.permissionHint == nil)
+    }
+
+    @Test("从操作页交代持续观察时，开始按钮明确改为只读，并保留前后台和范围")
+    func watchFromControl() {
+        let desk = Desk()
+        desk.experimentalControls = true
+        desk.canReadPixels = true
+        let target = Target(id: 3, pid: 4, launched: nil, app: "示例", title: "窗口", bounds: .zero)
+        desk.scope = .window(target)
+        for (mode, observation) in [(RunMode.drive, RunMode.watch), (.background, .follow)] {
+            desk.mode = mode
+            for prompt in ["观察我的示例当前的任务，有没有需要我介入的", "请帮我盯着这个页面，有异常就提醒我", "Monitor this window for updates"] {
+                desk.prompt = prompt
+                #expect(desk.startMode == observation)
+                #expect(desk.actionTitle.contains(observation.rawValue))
+                #expect(desk.permissionHint == nil)
+                #expect(desk.mode == mode && desk.scope == .window(target))
+            }
+            desk.keepControl = true
+            #expect(desk.startMode == mode)
+            desk.prompt = "持续观察此窗口"
+            #expect(desk.startMode == observation)
+            desk.useStartMode()
+            #expect(desk.mode == observation && desk.scope == .window(target))
+            #expect(!desk.monitor.active)
+            desk.mode = mode
+            for prompt in ["帮我通关这个游戏", "观察局面，按方向键移动", "请点击下一页，直到看到最后一页"] {
+                desk.prompt = prompt
+                #expect(desk.startMode == mode && desk.actionTitle.contains(mode.rawValue))
+            }
+        }
+    }
 }

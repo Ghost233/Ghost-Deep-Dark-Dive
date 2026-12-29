@@ -25,6 +25,22 @@ struct ActionTests {
         }
     }
 
+    @Test("前台操作分别说明目标未打开、同应用换窗、被遮挡或另一个应用正在接收输入")
+    func recipientFailures() {
+        let target = Target(id: 2, pid: 34, launched: nil, app: "画板", title: "A", bounds: .zero)
+        let sibling = Target(id: 3, pid: 34, launched: nil, app: "画板", title: "B", bounds: .zero)
+        let other = Target(id: 4, pid: 35, launched: nil, app: "编辑器", title: "C", bounds: .zero)
+        func reason(_ front: Int32?, _ windows: [Target]) -> String {
+            ControlGate.denial(target, mode: .drive, front: front, windows: windows)?.localizedDescription ?? ""
+        }
+        #expect(reason(34, [target, other]).isEmpty)
+        #expect(reason(35, [other, target]).contains("请先切到「画板」"))
+        #expect(reason(34, [sibling, target]).contains("另一个窗口"))
+        #expect(reason(34, [other, target]).contains("最前面"))
+        #expect(reason(34, [sibling]).contains("未找到"))
+        #expect(!ActionError.changed.localizedDescription.contains("焦点"))
+    }
+
     @Test("前台操作必须命中当前窗口。后台允许其他应用挡住目标，不能串到同应用另一窗口")
     func controlGuard() {
         let target = Target(id: 2, pid: 34, launched: nil, app: "Fixture", title: "A", bounds: .zero)

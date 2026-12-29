@@ -4,6 +4,8 @@ import SwiftUI
 
 struct OptionsView: View {
     @Bindable var desk: Desk
+    @State private var thinkingDraft: String?
+    @State private var totalDraft: String?
     private var desktop: Bool { desk.scope == .desktop && !desk.mode.isBackground }
 
     var body: some View {
@@ -36,10 +38,9 @@ struct OptionsView: View {
             Label("生成设置", systemImage: "slider.horizontal.3").font(.headline)
             Spacer()
             Button("恢复默认") {
-                let defaults = ModelSettings()
-                desk.modelSettings.effort = defaults.effort
-                desk.modelSettings.thinkingBudget = defaults.thinkingBudget
-                desk.modelSettings.maxTokens = defaults.maxTokens
+                thinkingDraft = nil
+                totalDraft = nil
+                desk.modelSettings = ModelSettings()
             }.buttonStyle(.link).font(.callout)
         }
         VStack(spacing: 9) {
@@ -55,36 +56,27 @@ struct OptionsView: View {
             }
             Divider()
             row("思考上限") {
-                if desk.modelSettings.effort == .server {
-                    Text("由接口决定").font(.callout).foregroundStyle(.secondary).padding(.trailing, 8)
-                } else if desk.modelSettings.effort == .none {
-                    Text("0 token").font(.callout).foregroundStyle(.secondary).padding(.trailing, 8)
-                } else {
-                    Picker("思考上限", selection: $desk.modelSettings.thinkingBudget) {
-                        ForEach([32, 48, 64, 128, 256, 512, 1024, 2048], id: \.self) { n in
-                            if n <= desk.modelSettings.maxTokens - 128 { Text("\(n) token").tag(n) }
-                        }
-                    }
-                }
+                TokenField(
+                    title: "思考上限", value: $desk.modelSettings.thinkingBudget, minimum: 0,
+                    presets: [0, 32, 48, 64, 128, 256, 512, 1024, 2048], draft: $thinkingDraft)
             }
             Divider()
             row("生成总上限") {
-                Picker("生成总上限", selection: $desk.modelSettings.maxTokens) {
-                    ForEach([256, 512, 1024, 2048, 4096], id: \.self) { n in Text("\(n) token").tag(n) }
-                }.onChange(of: desk.modelSettings.maxTokens) {
-                    desk.modelSettings.thinkingBudget = min(
-                        desk.modelSettings.thinkingBudget, desk.modelSettings.maxTokens / 2)
-                }
+                TokenField(
+                    title: "生成总上限", value: $desk.modelSettings.maxTokens, minimum: 128,
+                    presets: [256, 512, 1024, 2048, 4096], draft: $totalDraft)
             }
         }.padding(11).well()
-        Text(
-            desk.modelSettings.effort == .server
-                ? "只发送标准对话参数，适合不支持思考控制的接口。"
-                : desk.modelSettings.effort == .none
-                    ? "关闭思考后直接回答。点“测试主脑”查看实际用量。"
-                    : "思考计入生成总量，至少给正文预留 128 token。强度由模型模板解释。"
-        )
-        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(budgetHint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var budgetHint: String {
+        let model = desk.modelSettings
+        switch model.effort {
+        case .server: return "跟随接口时不发送思考参数，保留你填写的思考上限。"
+        case .none: return "思考已关闭。填写的思考上限会在开启思考后生效。"
+        default: return "实际思考上限为 \(model.budget) token。思考计入总量，至少为正文预留 128 token。"
+        }
     }
 
     @ViewBuilder private var defenseOptions: some View {
@@ -186,28 +178,26 @@ struct OptionsView: View {
         }
         VStack(spacing: 9) {
             access(
-                "屏幕录制", enabled: desk.canReadPixels, required: desk.needsScreen, symbol: "display",
+                "录屏与系统录音", enabled: desk.canReadPixels, required: desk.needsScreen, symbol: "display",
                 pane: "ScreenCapture", request: Permissions.requestScreen)
             Divider()
             access(
-                "辅助功能（设备控制）", enabled: desk.canReadAX, required: desk.mode.acts || desk.reading == .ax,
+                "辅助功能（设备控制）", enabled: desk.canReadAX, required: desk.startMode.acts || desk.reading == .ax,
                 symbol: "accessibility", pane: "Accessibility"
             ) {
                 _ = Permissions.permitsAX(desk.selected, prompt: true)
             }
-            if desk.mode.acts {
-                Divider()
-                access(
-                    "输入监控", enabled: desk.canInterrupt, required: true, symbol: "hand.raised",
-                    pane: "ListenEvent"
-                ) { _ = CGRequestListenEventAccess() }
-                if !desk.canPost {
-                    Text("方向键还需要系统允许控制电脑。只按已核验的导航按钮时无需方向键。")
-                        .foregroundStyle(.secondary).font(.caption)
-                }
+            Divider()
+            access(
+                "输入监控", enabled: desk.canInterrupt, required: desk.startMode.acts, symbol: "hand.raised",
+                pane: "ListenEvent"
+            ) { _ = CGRequestListenEventAccess() }
+            if desk.startMode.acts && !desk.canPost {
+                Text("方向键还需要系统允许控制电脑。只按已核验的导航按钮时无需方向键。")
+                    .foregroundStyle(.secondary).font(.caption)
             }
         }.padding(11).well()
-        Text("这里显示当前应用实际获得的权限。如果系统开关已打开，请退出后重开应用，再点“重新检查”。")
+        Text("录屏权限只用于看图，不录制系统声音，不使用麦克风。输入监控仅在操作时用于接管。授权后若状态未更新，请退出重开再检查。")
             .font(.caption).foregroundStyle(.secondary)
         VStack(alignment: .leading, spacing: 7) {
             Toggle(isOn: $desk.experimentalControls) {
@@ -215,7 +205,7 @@ struct OptionsView: View {
             }.toggleStyle(.switch).tint(.operation)
             Text("仅本次运行有效。开启后仍需选择操作模式并手动开始。方向键和导航按钮会改变目标状态，请只用测试窗口。")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
-            Text("按 Esc 暂停。关闭开关会停止操作，退出后恢复只读。")
+            Text("按 Esc 暂停，连按两次强制终止。关闭开关会停止操作，退出后恢复只读。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(11).well()
     }
@@ -251,6 +241,55 @@ struct OptionsView: View {
                         NSWorkspace.shared.open(url)
                     }
                 }.buttonStyle(.link).font(.caption)
+            }
+        }
+    }
+}
+
+private struct TokenField: View {
+    let title: String
+    @Binding var value: Int
+    let minimum: Int
+    let presets: [Int]
+    @Binding var draft: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            HStack(spacing: 5) {
+                TextField(
+                    title,
+                    text: Binding(
+                        get: { draft ?? String(value) },
+                        set: { text in
+                            draft = text
+                            if let count = ModelSettings.tokens(text, minimum: minimum) { value = count }
+                        })
+                ).focused($focused).accessibilityLabel(title).textFieldStyle(.roundedBorder)
+                    .monospacedDigit().onSubmit { draft = nil }
+                    .onChange(of: focused) { if !focused { draft = nil } }
+                Text("token").font(.caption).foregroundStyle(.secondary)
+                Menu {
+                    ForEach(presets, id: \.self) { n in
+                        Button {
+                            draft = nil
+                            value = n
+                        } label: {
+                            if n == value {
+                                Label("\(n) token", systemImage: "checkmark")
+                            } else {
+                                Text("\(n) token")
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down.circle")
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("\(title)预设").help("选择预设，或直接输入整数")
+            }
+            if let draft, ModelSettings.tokens(draft, minimum: minimum) == nil {
+                Text("请输入 ≥ \(minimum) 的整数，暂用 \(value)。").font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

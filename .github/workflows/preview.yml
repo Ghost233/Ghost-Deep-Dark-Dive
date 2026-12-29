@@ -52,7 +52,8 @@ jobs:
 
       - name: Test the application
         working-directory: release-source
-        run: swift test
+        # Timing tests share the main actor. Do not run their independent clocks concurrently.
+        run: swift test --no-parallel
 
       - name: Build, mount and verify the DMG
         id: package

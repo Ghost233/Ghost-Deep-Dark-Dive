@@ -9,7 +9,7 @@ package enum ActionError: Error, LocalizedError, Equatable {
         switch self {
         case .invalid: "没有收到完整、唯一的操作指令。已暂停，没有派发输入。"
         case .denied: "此操作超出授权范围。只允许方向键和已核准的导航按钮。"
-        case .changed: "操作对象或焦点已经变化。请核对目标后重新开始。"
+        case .changed: "无法确认原来的窗口或控件仍能接收输入。请重新核对操作目标。"
         case .permission: "需要辅助功能和输入监控权限。授权后请重启应用。"
         case .unsupported: "无法唯一定位可用按钮或安全接收输入的控件。请手动处理。"
         case .noEffect: "没有看到预期变化。为避免重复操作，已暂停。"
@@ -64,7 +64,7 @@ extension Analysis {
             先判断当前证据是否已满足用户要求的全部结果。若已满足，必须选 done 并引用当前原文，禁止继续操作。只有还需推进时才考虑按键或按按钮。理由必须与本步一致。
             action=press 时 target 必须是当前可见的可操作按钮原名，且属于 \(ActionDecision.navigation.joined(separator: "、"))。
             action=key 时 target 只能填一个小写方向词 \(ActionDecision.arrows.joined(separator: "/"))，不加空格、次数或其他按键。不能输入文字、打开链接、支付、删除、发送、提交或处理权限。
-            只有任务明确需要操作时才按键或按按钮。若只是观察、条件还未满足，wait，target 为空。
+            只有任务明确需要操作时才按键或按按钮。持续关注时，发现一条需要用户介入的信息只代表本轮有提醒，不能据此宣告整个任务完成。此时或条件尚未满足时选 wait，target 为空。
             完成时 done，target 填可证明完成的当前原文。信息不足或无法继续时 ask，target 留空。
             先填写 reason，只用一句不超过 40 字的中文说明当前可见依据，不复述历史。再填写 action 和 target。每次都要返回这三个字段，不重复无效操作。
             """

@@ -3,21 +3,41 @@ import DiveCore
 
 enum ControlGate {
     static func allows(_ target: Target, mode: RunMode, front: pid_t?, windows: [Target]) -> Bool {
-        guard mode.acts, let selected = windows.first(where: { $0.pid == target.pid }), selected == target
-        else { return false }
-        return mode.isBackground || (front == target.pid && windows.first == target)
+        denial(target, mode: mode, front: front, windows: windows) == nil
     }
-}
 
-extension ControlGate {
+    static func denial(_ target: Target, mode: RunMode, front: pid_t?, windows: [Target]) -> ActionError? {
+        guard mode.acts else { return .denied }
+        guard windows.contains(where: { $0.id == target.id && $0.pid == target.pid }) else {
+            return .question("当前桌面未找到「\(target.app)」的原窗口。请恢复窗口或重新选择。")
+        }
+        guard let selected = windows.first(where: { $0.pid == target.pid }), selected.id == target.id else {
+            return .question("「\(target.app)」正在使用另一个窗口。请切回所选窗口后重试。")
+        }
+        guard selected == target else {
+            return .question("所选窗口的标题、位置或应用实例已变化。请重新核对窗口后再开始。")
+        }
+        if !mode.isBackground {
+            guard front == target.pid else {
+                return .question("按键会发给前台应用。请先切到「\(target.app)」再开始操作。只需接收提醒可用后台观察。")
+            }
+            guard windows.first == target else {
+                return .question("「\(target.app)」的目标窗口被遮挡。请把它移到最前面再开始操作。")
+            }
+        }
+        return nil
+    }
+
     static func validate(_ target: Target, mode: RunMode) throws {
         try Task.checkCancellation()
+        guard !Permissions.locked else { throw ActionError.question(CaptureProblem.locked.localizedDescription) }
         guard Permissions.permitsAX(target), CGPreflightListenEventAccess() else { throw ActionError.permission }
-        guard !Permissions.locked,
-            allows(
-                target, mode: mode, front: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                windows: Target.windows(includingFixture: target.pid))
-        else { throw ActionError.changed }
+        if let problem = denial(
+            target, mode: mode, front: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            windows: Target.windows(includingFixture: target.pid))
+        {
+            throw problem
+        }
         try Task.checkCancellation()
     }
 }
@@ -77,8 +97,87 @@ extension Scope {
         if mode == .background && self == .desktop && Set(eligible.map(\.pid)).count != 1 {
             throw ActionError.question("后台操作需要明确的接收者。请选择一个应用，或在任务中写出唯一的应用名。")
         }
-        guard let target = eligible.first else { throw ActionError.changed }
+        guard let target = eligible.first else { throw ActionError.question("未在当前桌面找到操作窗口。请打开目标窗口并重新选择。") }
         return .window(target)
+    }
+}
+
+/// The operation is cancelled on the first Esc. Keep only the keyboard shortcut alive briefly.
+@MainActor
+final class OperationTakeover {
+    enum Signal { case manual, pause, stop }
+    private static let interval = 0.6
+    private let mode: RunMode
+    private let handle: @MainActor (Signal) -> Void
+    private var global: Any?
+    private var local: Any?
+    private var firstEscape: TimeInterval?
+    private var expiry: Task<Void, Never>?
+    private var cancelled = false
+
+    init(mode: RunMode, handle: @escaping @MainActor (Signal) -> Void) {
+        self.mode = mode
+        self.handle = handle
+    }
+
+    func listen(to pid: pid_t) throws {
+        guard mode.acts else { throw ActionError.denied }
+        global = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel, .leftMouseDragged]
+        ) { [weak self] event in
+            guard let self, !self.cancelled,
+                event.cgEvent?.getIntegerValueField(.eventSourceUserData) != NativeInput.eventTag
+            else { return }
+            if event.type == .keyDown, self.keyDown(event.keyCode, at: event.timestamp, repeating: event.isARepeat)
+            {
+                return
+            }
+            guard !self.cancelled, self.firstEscape == nil else { return }
+            if self.mode == .drive || NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                self.handle(.manual)
+            }
+        }
+        local = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if self?.keyDown(event.keyCode, at: event.timestamp, repeating: event.isARepeat) == true { return nil }
+            return event
+        }
+        guard global != nil && local != nil else {
+            cancel()
+            throw ActionError.permission
+        }
+    }
+
+    func keyDown(_ code: UInt16, at time: TimeInterval, repeating: Bool) -> Bool {
+        guard mode.acts, !cancelled else { return false }
+        guard code == 53 else {
+            if firstEscape != nil { cancel() }
+            return false
+        }
+        guard !repeating else { return true }
+        if let firstEscape {
+            guard time > firstEscape else { return true }
+            cancel()
+            guard time - firstEscape <= Self.interval else { return false }
+            handle(.stop)
+        } else {
+            firstEscape = time
+            expiry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.interval))
+                if !Task.isCancelled { self?.cancel() }
+            }
+            handle(.pause)
+        }
+        return true
+    }
+
+    func cancel() {
+        cancelled = true
+        expiry?.cancel()
+        expiry = nil
+        if let global { NSEvent.removeMonitor(global) }
+        if let local { NSEvent.removeMonitor(local) }
+        local = nil
+        global = nil
     }
 }
 
@@ -89,8 +188,6 @@ final class ControlSession {
     private let native = NativeInput()
     private var steps = 0
     private var previous = ""
-    private var listener: Any?
-    private var local: Any?
     private var sent: PendingStep?
     var waitingForEffect: Bool { sent != nil }
 
@@ -98,38 +195,6 @@ final class ControlSession {
         self.target = target
         self.mode = mode
         try ControlGate.validate(target, mode: mode)
-    }
-
-    func watchTakeover(_ stop: @escaping @MainActor () -> Void) throws {
-        listener = NSEvent.addGlobalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel, .leftMouseDragged]
-        ) { [weak self] event in
-            guard let self, event.cgEvent?.getIntegerValueField(.eventSourceUserData) != NativeInput.eventTag
-            else { return }
-            if self.mode == .drive || (event.type == .keyDown && event.keyCode == 53)
-                || NSWorkspace.shared.frontmostApplication?.processIdentifier == self.target.pid
-            {
-                stop()
-            }
-        }
-        local = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-            if event.keyCode == 53 {
-                stop()
-                return nil
-            }
-            return event
-        }
-        guard listener != nil && local != nil else {
-            cancel()
-            throw ActionError.permission
-        }
-    }
-
-    func cancel() {
-        if let listener { NSEvent.removeMonitor(listener) }
-        if let local { NSEvent.removeMonitor(local) }
-        local = nil
-        listener = nil
     }
 
     func received(_ snapshot: WindowSnapshot) throws {

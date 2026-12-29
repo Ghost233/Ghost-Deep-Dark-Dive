@@ -108,8 +108,8 @@ struct RequestReadout: View {
                     }
                 }.lineLimit(1).font(.callout.monospacedDigit())
             } else if !compact {
-                Text(desk.monitor.active ? "当前没有请求 · 继续观察新进展" : "当前没有请求").font(.callout).foregroundStyle(
-                    .secondary)
+                let activeHint = desk.mode.acts ? "Esc 暂停 · 连按两次 Esc 强制终止" : "当前没有请求 · 继续观察新进展"
+                Text(desk.monitor.active ? activeHint : "当前没有请求").font(.callout).foregroundStyle(.secondary)
             }
         }.padding(.horizontal, 14).frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: compact ? 27 : 60)
@@ -166,7 +166,8 @@ struct LiveView: View {
                         Text(
                             desk.monitor.sample == nil
                                 ? "正在读取当前内容…"
-                                : desk.monitor.session.status == .analyzing ? "正在分析本次读取的内容…" : "正在观察，等待相关变化。"
+                                : desk.monitor.session.status == .analyzing
+                                    ? "正在分析本次读取的内容…" : desk.mode.acts ? "等待目标窗口更新。" : "正在观察，等待相关变化。"
                         )
                         .foregroundStyle(.secondary)
                     } else if let previous = desk.monitor.session.messages.last {
@@ -200,7 +201,9 @@ struct LiveView: View {
                 }
                 if desk.monitor.active {
                     if !desk.mode.acts { IconButton("text.bubble", "补充要求或追问", action: desk.openTask) }
-                    IconButton("pause.fill", "暂停") { desk.monitor.pause() }
+                    IconButton("pause.fill", desk.mode.acts ? "暂停操作，连按两次 Esc 强制终止" : "暂停") {
+                        desk.monitor.pause()
+                    }
                 } else {
                     Button(desk.monitor.session.status == .paused ? "查看并处理" : "打开任务", action: desk.openTask)
                         .buttonStyle(.link)

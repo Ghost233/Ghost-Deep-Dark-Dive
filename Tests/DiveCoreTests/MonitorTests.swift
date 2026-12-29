@@ -502,3 +502,43 @@ extension MonitorTests {
         #expect(monitor.callsPerMinute == 4 && monitor.reviewCallsPerMinute == 2)
     }
 }
+
+extension MonitorTests {
+    @MainActor @Test("Esc 立即暂停，第二次实体按键终止；长按、超时和插入其他键不能触发强停")
+    func escapeStop() async throws {
+        for mode in [RunMode.drive, .background] {
+            let monitor = Monitor(keepTurnsAfterStop: true)
+            let source = FixtureReader()
+            monitor.start(Mission("翻页", feedback: .events), source: source) { _, _ in
+                try? await Task.sleep(for: .seconds(3))
+                return Inference(text: "过期结果", firstToken: nil, total: 3)
+            }
+            let keys = OperationTakeover(mode: mode, handle: monitor.intervene)
+            try await waitForMonitor { monitor.session.status == .analyzing }
+            #expect(keys.keyDown(53, at: 10, repeating: false))
+            #expect(!monitor.active && monitor.session.status == .paused)
+            #expect(keys.keyDown(53, at: 10.2, repeating: true))
+            #expect(monitor.session.status == .paused)
+            #expect(keys.keyDown(53, at: 10.3, repeating: false))
+            #expect(monitor.session.status == .stopped && !monitor.active)
+            #expect(monitor.session.mission == nil)
+            #expect(monitor.lastNotice?.body.contains("已强制终止") == true)
+            try await Task.sleep(for: .milliseconds(70))
+            #expect(monitor.session.messages.isEmpty && monitor.turns.last?.outcome == .discarded)
+            #expect(await source.stopped)
+        }
+
+        for mode in RunMode.allCases {
+            for interrupt in [true, false] {
+                var events: [OperationTakeover.Signal] = []
+                let keys = OperationTakeover(mode: mode) { events.append($0) }
+                _ = keys.keyDown(53, at: 10, repeating: false)
+                if interrupt { _ = keys.keyDown(36, at: 10.1, repeating: false) }
+                _ = keys.keyDown(53, at: interrupt ? 10.2 : 11.5, repeating: false)
+                keys.cancel()
+                _ = keys.keyDown(53, at: 11.6, repeating: false)
+                #expect(events == (mode.acts ? [.pause] : []))
+            }
+        }
+    }
+}
