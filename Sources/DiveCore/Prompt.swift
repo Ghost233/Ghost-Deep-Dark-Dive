@@ -328,7 +328,7 @@ extension Analysis {
             observation.images.count == 1
         else { return false }
         // A canvas can have no accessible text at all. Read its new pixels independently.
-        if mission.manualContinuous, observation.displayedAt != nil,
+        if mission.sampledContinuous, observation.displayedAt != nil,
             !observation.hasTextEvidence || previousText == observation.text
         {
             return true
@@ -481,7 +481,7 @@ extension Analysis {
             let label = current.count <= 1600 ? "当前可读内容" : "当前可读内容（末段）"
             return "本期变化记录，按时间先后排列\n" + changes + "\n" + label + "\n" + current.suffix(1600)
         }
-        if mission.manualContinuous, observation.displayedAt != nil, visualChangeOnly {
+        if mission.sampledContinuous, observation.displayedAt != nil, visualChangeOnly {
             if reported != nil {
                 return referenceImage == nil
                     ? "本次只有画面更新，辅助文字未提供新的进展。核对图中的新增信息，不能从单张图推断变化过程。"
@@ -670,7 +670,7 @@ extension Analysis {
                 jpeg: observation.jpeg, format: .sampledReply,
                 extraImages: Array(observation.images.dropFirst()))
         }
-        if retrospective, mission.manualContinuous {
+        if retrospective, mission.sampledContinuous {
             let scope: String
             if initial {
                 scope = "这是首次概览。按用户所关心的对象逐一汇报，哪怕只能看到名称和一部分活动。列表和详情同时存在时逐行核对，详情只属于对应的对象。"

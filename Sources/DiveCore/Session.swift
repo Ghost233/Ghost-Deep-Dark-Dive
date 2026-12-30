@@ -8,9 +8,9 @@ package struct Analysis: Sendable {
     package let pastSignal: Bool
     /// Selects the dedicated retrospective prompt at dispatch.
     package let retrospective: Bool
-    /// Manual continuous observation reports the captured sample, even with an ordinary prompt.
+    /// A continuous report describes its own sample, even with an ordinary prompt.
     /// A reminder about inactivity and a transient alert have their own validity checks.
-    package var reportsSample: Bool { mission.manualContinuous && !pastSignal && quietSeconds == nil }
+    package var reportsSample: Bool { mission.sampledContinuous && !pastSignal && quietSeconds == nil }
     var acceptsNewerFrames: Bool { reportsSample || retrospective }
     static let retrospectiveLabel = "取样回顾 · "
     package let changes: String
@@ -366,7 +366,7 @@ package struct Session {
     package private(set) var hasNewerObservation = false
     private var inFlight: UUID?
     package var pendingLatest: Bool {
-        mission?.manualContinuous == true && inFlight == nil
+        mission?.sampledContinuous == true && inFlight == nil
             && (!pendingDetails.isEmpty || (revision > analyzed && catchUp))
     }
 
@@ -622,7 +622,7 @@ package struct Session {
                 partial = ""
             }
             let extraText =
-                mission.manualContinuous && observation.deferredOCR && observation.hasTextEvidence
+                mission.sampledContinuous && observation.deferredOCR && observation.hasTextEvidence
                 && observation.displayedAt != nil && observation.displayedAt == previous.displayedAt
                 && observation.coverage == previous.coverage && observation.text != previous.text
                 && !observation.images.isEmpty && observation.images == previous.images
@@ -834,12 +834,12 @@ package struct Session {
         let behind = textMisses >= 3 || (textMisses == 2 && lastChange + 1.5 > now)
         let rollingImage = visualMisses > 0 && input.displayedAt != nil && input.images.count == 1
         // Select the prompt independently of whether newer frames arrive during inference.
-        let firstSnapshot = mission.manualContinuous && revision == 1 && analyzed == 0 && followUp == nil
+        let firstSnapshot = mission.sampledContinuous && revision == 1 && analyzed == 0 && followUp == nil
         let retrospective =
             (firstSnapshot || rollingImage || (behind && input.images.isEmpty && input.hasTextEvidence))
             && mission.feedback == .continuous
             && !urgentUpdate && !idle && past == nil && signals.isEmpty
-            && (!onlyNewLines || mission.manualContinuous)
+            && (!onlyNewLines || mission.sampledContinuous)
             && (analyzed > 0 || followUp == nil) && input.localStatus == nil
             && input.windowIDs.count <= 1 && input.images.count <= 1
             && mission.allowsSnapshot(withImage: input.images.count == 1)
@@ -862,7 +862,7 @@ package struct Session {
             ? input.repetition(from: confirmedText, for: mission, appended: appended) : nil
         let recall =
             (followUp != nil && analyzed == 0)
-            || (mission.manualContinuous && retrospective && analyzed > 0)
+            || (mission.sampledContinuous && retrospective && analyzed > 0)
         let reference: Data?
         if mission.listOverview {
             // Redrawing a side panel can expose old details while the list itself stays unchanged.
@@ -967,7 +967,7 @@ package struct Session {
     private mutating func waitForNewerObservation(after request: Analysis) {
         if !request.retrospective, let latest, latest.displayedAt != nil, request.revision >= scopeStart,
             latest.sameScope(as: request.observation),
-            revision > request.revision + (request.mission.manualContinuous ? 0 : 1)
+            revision > request.revision + (request.mission.sampledContinuous ? 0 : 1)
         {
             // Several new pictures overtook a whole turn. Bound the *next* observation in time.
             visualMisses = min(3, visualMisses + 1)
@@ -1081,7 +1081,7 @@ package struct Session {
         let historical = requiresHistoricalLabel(request)
         // Silence consumes only the sample the model actually saw. Keep later frames pending.
         let quietFrame =
-            (request.mission.feedback == .events || (request.mission.manualContinuous && !request.initial))
+            (request.mission.feedback == .events || (request.mission.sampledContinuous && !request.initial))
             && reply == "@silent" && request.revision != revision
             && request.observation.displayedAt != nil && latest?.sameScope(as: request.observation) == true
         let needsLiveCheck = reply.map { requiresLiveEvidence(request, for: $0) } == true
@@ -1139,7 +1139,7 @@ package struct Session {
                 // Stay in catch-up while every generation sees newer input, until a turn finishes in sync.
                 catchUp =
                     request.mission.feedback == .continuous
-                    && (request.catchingUp || request.mission.manualContinuous)
+                    && (request.catchingUp || request.mission.sampledContinuous)
                 if historical {
                     // Keep the same deadline as a normal retry. Only an image-to-text
                     // recovery can request extra settling time.

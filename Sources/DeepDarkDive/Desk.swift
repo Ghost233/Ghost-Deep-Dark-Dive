@@ -9,7 +9,8 @@ enum ReplyMode: String, CaseIterable {
 }
 
 enum SettingsPage: String, CaseIterable {
-    case model = "主脑"
+    case brain = "主脑"
+    case model = "模型配置"
     case defense = "任务防护"
     case access = "读取与权限"
 }
@@ -29,7 +30,7 @@ final class Desk {
     private var revisingTask = false
 
     var showRunningTask: Bool {
-        (opening && revisingTask) || (monitor.active && !monitor.session.messages.isEmpty)
+        (opening && revisingTask) || awaitingInstruction || (monitor.active && !monitor.session.messages.isEmpty)
     }
 
     var pendingStatus: String? {
@@ -66,6 +67,21 @@ final class Desk {
             stop()
         }
     }
+    // Keep the user's selection as the ceiling for future instructions. Each
+    // plan can use less authority without rewriting the selection.
+    private var readingMode: RunMode { mode.isBackground ? .follow : .watch }
+    var currentMode: RunMode {
+        monitor.active && monitor.operationWindow == nil ? readingMode : mode
+    }
+    var readingInControlMode: Bool { mode.acts && !currentMode.acts }
+    var awaitingInstruction: Bool {
+        mode.acts && !monitor.active && monitor.session.status == .paused && monitor.lastNotice?.kind == .summary
+    }
+    var canEditSession: Bool { monitor.active || awaitingInstruction }
+    var modeLabel: String {
+        if readingInControlMode { return mode.rawValue + " · 本轮只读" }
+        return mode.acts ? mode.rawValue + "（实验性）" : mode.rawValue
+    }
     var selected: Target? { scope.target }
     var prompt = "" {
         didSet {
@@ -89,59 +105,54 @@ final class Desk {
             }
         }
     }
-    var page = SettingsPage.model {
+    var page = SettingsPage.brain {
         didSet {
             if oldValue != page {
                 cancelCheck()
+                if page != .model { editingProfile = nil }
                 connection = ""
                 issue = ""
             }
         }
     }
-    var modelSettings: ModelSettings {
+    var models: ModelLibrary {
         didSet {
-            guard modelSettings != oldValue else { return }
+            guard models != oldValue else { return }
+            for item in models.profiles {
+                guard let old = oldValue.profiles.first(where: { $0.id == item.id }) else { continue }
+                if item.address != old.address {
+                    access.edit(item.id, value: "")
+                } else if item.model != old.model || item.api != old.api {
+                    access.revoke(item.id)
+                }
+            }
             editing()
             cancelCheck()
+            results = [:]
             connection = ""
         }
     }
-    var address: String {
+    var editingProfile: String? {
         didSet {
-            if oldValue != address {
-                access.edit(.main, value: "")
-                editing()
-                cancelCheck()
-                connection = ""
-            }
+            guard editingProfile != oldValue else { return }
+            cancelCheck()
+            connection = ""
+            issue = ""
         }
+    }
+    var address: String {
+        get { models[.main].address }
+        set { models[.main].address = newValue }
     }
     var model: String {
-        didSet {
-            if oldValue != model {
-                access.revoke(.main)
-                editing()
-                cancelCheck()
-                connection = ""
-            }
-        }
+        get { models[.main].model }
+        set { models[.main].model = newValue }
+    }
+    var modelSettings: ModelSettings {
+        get { models[.main].generation }
+        set { models[.main].generation = newValue }
     }
     var connection = ""
-    var decisions: DecisionSettings {
-        didSet {
-            guard decisions != oldValue else { return }
-            editing()
-            cancelCheck()
-            for layer in [DecisionLayer.screen, .review] {
-                let slot: ModelRole = layer == .screen ? .screen : .review
-                let old = layer == .screen ? oldValue.screen : oldValue.review
-                let route = layer == .screen ? decisions.screen : decisions.review
-                if route != old { results[layer] = nil }
-                if route.address != old.address { access.edit(slot, value: "") }
-                if route.api != old.api || route.model != old.model { access.revoke(slot) }
-            }
-        }
-    }
     var results = [DecisionLayer: String]()
     private(set) var testingLayer: DecisionLayer?
     private var checkTask: Task<Void, Never>?
@@ -171,13 +182,7 @@ final class Desk {
         capture =
             defaults.data(forKey: "captureOptions")
             .flatMap { try? JSONDecoder().decode(CaptureOptions.self, from: $0) } ?? .init()
-        let saved = defaults.data(forKey: "modelSettings")
-        let base = defaults.string(forKey: "address") ?? Endpoint.defaultAddress
-        address = base
-        model = defaults.string(forKey: "model") ?? Endpoint.defaultModel
-        modelSettings = saved.flatMap { try? JSONDecoder().decode(ModelSettings.self, from: $0) } ?? .init()
-        decisions = DecisionSettings(
-            saved: defaults.data(forKey: "decisionSettings"), previous: saved, address: base)
+        models = ModelLibrary(defaults: defaults)
     }
 
     func showWelcomeIfNeeded() {
@@ -186,59 +191,67 @@ final class Desk {
 
     var validModel: Bool { (try? Endpoint(address, model: model)) != nil }
 
-    func route(_ role: ModelRole) -> DecisionRoute {
-        switch role {
-        case .main:
-            var primary = DecisionRoute(address: address)
-            primary.model = model
-            primary.enabled = true
-            return primary
-        case .screen: return decisions.screen
-        case .review: return decisions.review
-        }
+    func profile(_ id: String) -> ModelProfile? {
+        models.profiles.first { $0.id == id }
     }
 
-    func requiresConfirmation(_ role: ModelRole) -> Bool {
-        let config = route(role)
+    func configure(_ id: String) {
+        editingProfile = id
+        page = .model
+        settings = true
+    }
+
+    func requiresConfirmation(_ config: ModelProfile) -> Bool {
         guard let endpoint = try? config.endpoint() else { return false }
         return config.api != .chat || endpoint != (try? Endpoint())
     }
 
-    func confirmed(_ role: ModelRole) -> Bool {
-        let config = route(role)
-        guard let endpoint = try? config.endpoint() else { return false }
-        return !requiresConfirmation(role) || access.approved(role, endpoint: endpoint, api: config.api)
+    func confirmed(_ id: String) -> Bool {
+        guard let config = profile(id), let endpoint = try? config.endpoint() else { return false }
+        return !requiresConfirmation(config) || access.approved(id, endpoint: endpoint, api: config.api)
     }
 
-    func confirm(_ role: ModelRole, allowed: Bool) {
-        let config = route(role)
-        guard let endpoint = try? config.endpoint() else { return }
+    func confirm(_ id: String, allowed: Bool) {
+        guard let config = profile(id), let endpoint = try? config.endpoint() else { return }
         editing()
         cancelCheck()
-        access.approve(role, endpoint: allowed ? endpoint : nil, api: config.api)
+        access.approve(id, endpoint: allowed ? endpoint : nil, api: config.api)
     }
 
-    func editKey(_ role: ModelRole, value: String) {
-        guard access.draft(role) != value else { return }
+    func editKey(_ id: String, value: String) {
+        guard let config = profile(id), access.draft(id) != value else { return }
         editing()
         cancelCheck()
         connection = ""
-        if role != .main { results[role == .screen ? .screen : .review] = nil }
-        access.edit(role, value: value, base: try? Endpoint(route(role).address).base)
+        results = [:]
+        access.edit(id, value: value, base: try? Endpoint(config.address).base)
     }
 
-    func saveKey(_ role: ModelRole, remove: Bool) async {
-        guard let base = try? Endpoint(route(role).address).base else { return }
-        let draft = access.draft(role)
+    func saveKey(_ id: String, remove: Bool) async {
+        guard let address = profile(id)?.address, let base = try? Endpoint(address).base else { return }
+        let draft = access.draft(id)
         editing()
         cancelCheck()
         do {
-            try await access.save(role, base: base, remove: remove)
-            guard (try? Endpoint(route(role).address).base) == base, draft == access.draft(role) else { return }
-            if remove { access.revoke(role) }
-            access.clearDraft(role)
+            try await access.save(id, base: base, remove: remove)
+            guard profile(id)?.address == address, draft == access.draft(id) else { return }
+            if remove { access.revoke(id) }
+            access.clearDraft(id)
             connection = ""
-            if role != .main { results[role == .screen ? .screen : .review] = nil }
+            results = [:]
+            save()
+        } catch {
+            issue = ModelError.message(for: error)
+        }
+    }
+
+    func removeProfile(_ id: String) async {
+        guard !checking, models.roles(using: id).isEmpty else { return }
+        do {
+            try await access.forget(id)
+            models.remove(id)
+            editingProfile = nil
+            save()
         } catch {
             issue = ModelError.message(for: error)
         }
@@ -249,9 +262,9 @@ final class Desk {
     private func authorizedConnections() -> [(ModelRole, Endpoint)]? {
         var destinations: [(ModelRole, Endpoint)] = []
         for role in ModelRole.allCases {
-            let config = route(role)
-            guard config.enabled else { continue }
-            guard let endpoint = try? config.endpoint(), confirmed(role) else {
+            let config = models[role]
+            guard models.enabled(role) else { continue }
+            guard let endpoint = try? config.endpoint(), confirmed(config.id) else {
                 let reason =
                     (try? config.endpoint()) == nil
                     ? "请检查\(role.label)的本机接口和模型名。"
@@ -265,8 +278,7 @@ final class Desk {
     }
 
     private func showConnectionIssue(_ role: ModelRole, _ message: String) {
-        page = role == .main ? .model : .defense
-        settings = true
+        configure(models[role].id)
         idleStatus = "未启动"
         issue = message
         reveal()
@@ -308,7 +320,7 @@ final class Desk {
     }
 
     var canFollowUp: Bool {
-        monitor.active && !opening && !mode.acts
+        canEditSession && !opening && monitor.confirmation == nil
             && !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -323,12 +335,12 @@ final class Desk {
         switch (scope, mode) {
         case (.desktop, .watch): "主脑根据要求确定范围。没有指定目标时，只看桌面可见内容。"
         case (.desktop, .follow): "整个桌面只看可见画面。要看被遮挡的内容，请指定应用或窗口。"
-        case (.desktop, .drive): "明确要求打开应用时可启动或切换。只需查看时转为只读，操作时移动鼠标或打字可接管。"
-        case (.desktop, .background): "只连接运行中的应用，不切到前台。只需查看时转为只读，目标不明确时不操作。"
+        case (.desktop, .drive): "明确要求打开应用时可启动或切换。只需查看时只读，可继续输入指令。"
+        case (.desktop, .background): "只连接运行中的应用，不切到前台。先按指令读取，明确要求操作后再动手。"
         case (_, .watch): "仅在目标位于前台时读取。切到别的应用后等待，切回来自动继续。"
         case (_, .follow): "其他应用可以留在前台。目标被遮挡时继续读取，不会把它切到前台。"
-        case (_, .drive): "只需查看时转为只读。操作时目标窗口须在最前面，移动鼠标或打字可接管。"
-        case (_, .background): "只看当前内容会转为只读。仅在目标处于后台时操作，切回目标应用即暂停。"
+        case (_, .drive): "可随时补充指令。操作时目标窗口须在最前面，移动鼠标或打字可接管。"
+        case (_, .background): "可先读后操作。仅在目标处于后台时操作，切回目标应用即暂停。"
         }
     }
 
@@ -337,16 +349,22 @@ final class Desk {
         return targets.filter { seen.insert($0.pid).inserted }
     }
 
-    var readsDesktop: Bool {
+    private func readsDesktop(in mode: RunMode) -> Bool {
         scope == .desktop && (!mode.isBackground || (!mode.acts && activeApplications.isEmpty))
     }
-    var needsScreen: Bool { reading == .visual || (readsDesktop && !mode.acts) }
+    var readsDesktop: Bool { readsDesktop(in: currentMode) }
+    var needsScreen: Bool { reading == .visual || (readsDesktop && !currentMode.acts) }
 
-    var permissionHint: String? {
+    var permissionHint: String? { permissionHint(for: currentMode) }
+
+    private func permissionHint(for mode: RunMode) -> String? {
+        let readsDesktop = readsDesktop(in: mode)
         if readsDesktop && !mode.acts && reading == .ax {
             return "仅 AX 需要指定应用。要看整个桌面，请选择自动或图文。"
         }
-        if needsScreen && !canReadPixels { return "需要屏幕录制权限，才能查看当前画面。" }
+        if (reading == .visual || (readsDesktop && !mode.acts)) && !canReadPixels {
+            return "需要屏幕录制权限，才能查看当前画面。"
+        }
         if (reading == .ax || mode.acts) && !canReadAX { return "请先允许辅助功能，以便核对窗口和控件。" }
         if mode.acts && !canInterrupt { return "需要输入监控权限，确保你能随时接管。" }
         if !canReadAX && !canReadPixels { return "请先启用辅助功能或屏幕录制。" }
@@ -372,6 +390,7 @@ final class Desk {
     var status: (String, Color) {
         if monitor.confirmation != nil { return ("待确认", .orange) }
         if opening { return (candidates.isEmpty ? "启动中" : "待选择", .orange) }
+        if awaitingInstruction { return ("等待指令", .secondary) }
         return switch monitor.session.status {
         case .stopped:
             (monitor.lastNotice != nil ? "已结束" : idleStatus, idleStatus == "未启动" ? .orange : .secondary)
@@ -395,7 +414,7 @@ final class Desk {
             } else if monitor.sample?.observation.localStatus != nil || monitor.lastNotice?.kind == .waiting {
                 ("等待目标", .orange)
             } else {
-                (mode.acts ? "实验操作中" : "观察中", mode.acts ? .operation : .green)
+                (currentMode.acts ? "实验操作中" : "观察中", currentMode.acts ? .operation : .green)
             }
         case .offline: ("模型暂不可用", .orange)
         case .unreadable: ("读取暂停", .red)
@@ -452,9 +471,9 @@ final class Desk {
             do {
                 let start = ProcessInfo.processInfo.systemUptime
                 let role: ModelRole = layer == .screen ? .screen : .review
-                let config = route(role)
+                let config = models[role]
                 let endpoint = try config.endpoint()
-                let key = try await access.resolve(role, base: endpoint.base)
+                let key = try await access.resolve(config.id, base: endpoint.base)
                 try Task.checkCancellation()
                 let client = ModelClient(endpoint: endpoint, settings: config.generation, apiKey: key)
                 let verdict = try await client.decide(Self.testClaim, api: config.api, layer: layer)
@@ -484,17 +503,24 @@ final class Desk {
         }
     }
 
-    func checkModel() {
+    func checkModel(profile: ModelProfile? = nil) {
         guard !monitor.active, !checking else { return }
+        let config = profile ?? models[.main]
         connection = "正在测试一条示例任务…"
         checkTask = Task {
             defer { if !Task.isCancelled { checkTask = nil } }
             do {
                 try Task.checkCancellation()
-                let endpoint = try Endpoint(address, model: model)
-                let key = try await access.resolve(.main, base: endpoint.base)
+                let endpoint = try config.endpoint()
+                let key = try await access.resolve(config.id, base: endpoint.base)
                 try Task.checkCancellation()
-                let client = ModelClient(endpoint: endpoint, settings: modelSettings, apiKey: key)
+                let client = ModelClient(endpoint: endpoint, settings: config.generation, apiKey: key)
+                if config.api == .jev {
+                    let verdict = try await client.decide(Self.testClaim, api: .jev)
+                    try Task.checkCancellation()
+                    connection = verdict == .contradicted ? "样例通过 · 已识别矛盾" : "接口已响应，样例未通过。"
+                    return
+                }
                 let response = try await client.run(Self.testPrompt)
                 try Task.checkCancellation()
                 guard response.text.trimmingCharacters(in: .whitespacesAndNewlines) == Self.testPrompt.input else {
@@ -516,18 +542,18 @@ final class Desk {
         #if DEBUG
         if CommandLine.arguments.contains("--render-previews") { return }
         #endif
-        if let data = try? JSONEncoder().encode(decisions) {
-            defaults.set(data, forKey: "decisionSettings")
+        // A pasted URL can contain credentials in userinfo or a query. Never
+        // save an invalid address, and don't substitute another destination.
+        var saved = models
+        for i in saved.profiles.indices where (try? Endpoint(saved.profiles[i].address)) == nil {
+            saved.profiles[i].address = ""
         }
-        if let data = try? JSONEncoder().encode(modelSettings) {
-            defaults.set(data, forKey: "modelSettings")
+        if let data = try? JSONEncoder().encode(saved) {
+            defaults.set(data, forKey: "modelLibrary")
         }
         if let data = try? JSONEncoder().encode(capture) {
             defaults.set(data, forKey: "captureOptions")
         }
-        guard validModel else { return }
-        defaults.set(address, forKey: "address")
-        defaults.set(model, forKey: "model")
     }
 
     func cancelOpening() {
@@ -558,7 +584,7 @@ final class Desk {
             try Task.checkCancellation()
             for (role, target) in destinations {
                 do {
-                    _ = try await self.access.resolve(role, base: target.base)
+                    _ = try await self.access.resolve(self.models[role].id, base: target.base)
                 } catch {
                     try Task.checkCancellation()
                     self.showConnectionIssue(role, role.label + " · " + ModelError.message(for: error))
@@ -569,7 +595,7 @@ final class Desk {
             let endpoint = try Endpoint(self.address, model: self.model)
             let client = try ModelClient(
                 endpoint: endpoint, settings: self.modelSettings,
-                apiKey: self.access.key(.main, base: endpoint.base)
+                apiKey: self.access.key(self.models[.main].id, base: endpoint.base)
             ) { event in
                 if !Task.isCancelled, self.opening { self.planningHTTP = event }
             }
@@ -592,10 +618,16 @@ final class Desk {
             try Task.checkCancellation()
             guard !Permissions.locked else { throw CaptureProblem.locked }
             if revising {
-                guard self.monitor.active else { return }
-                self.monitor.revise(plan.mission(instruction, override: self.feedback))
-                self.prompt = instruction
-                self.followUp = ""
+                guard self.monitor.session.status == .paused else { return }
+                if self.monitor.active && !(self.mode.acts && plan.controls) {
+                    self.monitor.revise(plan.mission(instruction, override: self.feedback))
+                    self.prompt = instruction
+                    self.followUp = ""
+                } else {
+                    if self.monitor.active { self.monitor.pause() }
+                    self.beginSession(
+                        plan, instruction: instruction, scope: self.scope, applications: self.activeApplications)
+                }
                 return
             }
             guard let catalog else {
@@ -716,7 +748,6 @@ final class Desk {
         guard !Task.isCancelled else { return }
         openingTask = nil
         openingText = ""
-        if mode.acts && !plan.controls { mode = mode.isBackground ? .follow : .watch }
         self.scope = scope
         activeApplications = applications
         startSession(plan.mission(instruction, override: feedback), plan: plan, prepared: prepared)
@@ -728,11 +759,12 @@ final class Desk {
 
     private func startSession(_ mission: Mission, plan: TaskPlan, prepared: ScopeReader?) {
         idleStatus = "未启动"
+        let mode = plan.controls ? self.mode : readingMode
         do {
             let endpoint = try Endpoint(address, model: model)
             guard !Permissions.locked else { throw CaptureProblem.locked }
             refresh()
-            if let permissionHint {
+            if let permissionHint = permissionHint(for: mode) {
                 page = .access
                 issue = permissionHint
                 settings = true
@@ -741,19 +773,20 @@ final class Desk {
             issue = ""
             save()
             let client = try ModelClient(
-                endpoint: endpoint, settings: modelSettings, apiKey: access.key(.main, base: endpoint.base)
+                endpoint: endpoint, settings: modelSettings,
+                apiKey: access.key(models[.main].id, base: endpoint.base)
             ) { [weak monitor] event in
                 monitor?.received(event)
             }
-            let scriptEnabled = decisions.scriptEnabled
-            var imageSource = decisions.sharedImageEndpoint(for: endpoint)
+            let scriptEnabled = models.scriptEnabled
+            var imageSource = models.sharedImageEndpoint(for: endpoint)
             func judge(_ layer: DecisionLayer) throws -> Reviewer {
                 let role: ModelRole = layer == .screen ? .screen : .review
-                let config = route(role)
+                let config = models[role]
                 let destination = try config.endpoint()
                 let decision = try ModelClient(
                     endpoint: destination, settings: config.generation,
-                    apiKey: access.key(role, base: destination.base)
+                    apiKey: access.key(config.id, base: destination.base)
                 ) { [weak monitor] in monitor?.received($0) }
                 if !client.hasSameAccess(as: decision) { imageSource = nil }
                 return { input in try await decision.decide(input, api: config.api, layer: layer) }
@@ -761,12 +794,13 @@ final class Desk {
             let screener: Reviewer?
             let reviewer: Reviewer?
             do {
-                screener = decisions.screen.enabled ? try judge(.screen) : nil
-                reviewer = decisions.review.enabled ? try judge(.review) : nil
+                screener = models.screenEnabled ? try judge(.screen) : nil
+                reviewer = models.reviewEnabled ? try judge(.review) : nil
             } catch {
-                page = .defense
-                let layer = decisions.screen.enabled && (try? decisions.screen.endpoint()) == nil ? "快筛" : "复核"
-                issue = "请补全\(layer)接口和模型名，或关闭该层。"
+                let role: ModelRole =
+                    models.screenEnabled && (try? models[.screen].endpoint()) == nil ? .screen : .review
+                configure(models[role].id)
+                issue = "请补全\(role.label)接口和模型名，或关闭该层。"
                 settings = true
                 return
             }
@@ -774,7 +808,8 @@ final class Desk {
                 try monitor.startControl(
                     mission, scope: scope, mode: mode, reading: reading, client: client,
                     scriptEnabled: scriptEnabled, screen: screener, review: reviewer,
-                    interaction: plan.interaction, imageSource: imageSource)
+                    interaction: plan.interaction, imageSource: imageSource,
+                    amendment: revisingTask ? followUp : nil)
             } else {
                 let source =
                     prepared

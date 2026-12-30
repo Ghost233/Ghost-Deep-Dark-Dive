@@ -257,6 +257,10 @@ package final class Monitor {
             return ("核对提示", "单独核对此前短暂出现的提示，仍在读取最新内容。")
         }
         if pendingTurn?.retrospective == true {
+            if turns.last?.sessionID != sessionID || turns.last?.outcome != .discarded {
+                return session.hasNewerObservation
+                    ? ("正在分析", "这次回答会标明取样时间，随后继续处理新画面。") : nil
+            }
             return ("取样回顾", "内容持续更新，正在汇总这一段已读到的变化。")
         }
         if pendingTurn?.textRecovery == true {
@@ -267,7 +271,7 @@ package final class Monitor {
                 $0.sessionID == sessionID && $0.outcome == .discarded && !$0.answer.isEmpty
             })
         else { return nil }
-        return ("正在跟进", "内容更新快于分析，正在跟进最新变化。")
+        return ("重新读取中", "前两次取样未能使用，详情可在「逐轮回看」查看。")
     }
     private var scriptEnabled = false
     private var imageSource: Endpoint?
@@ -329,19 +333,32 @@ package final class Monitor {
     package func startControl(
         _ mission: Mission, scope: Scope, mode: RunMode, reading: ReadMode,
         client: ModelClient, scriptEnabled: Bool = false, screen: Reviewer? = nil, review: Reviewer? = nil,
-        interaction: TaskPlan.Preferences.Interaction = .control, imageSource: Endpoint? = nil
+        interaction: TaskPlan.Preferences.Interaction = .control, imageSource: Endpoint? = nil,
+        amendment: String? = nil
     ) throws {
         let bound = try scope.boundForOperation(mode, windows: Target.windows())
         guard case .window(let target) = bound else { throw ActionError.changed }
+        let instruction: String
+        if let amendment, let earlier = session.mission?.instruction {
+            instruction = """
+                先前任务（仅供理解上下文，保留未被更改的限制，不重放之前的动作）
+                \(earlier)
+                本轮追加指令（本轮操作以此为准）
+                \(amendment)
+                """
+        } else {
+            instruction = mission.instruction
+        }
         let run = try ControlSession(
-            target: target, mode: mode, interaction: interaction, feedback: mission.feedback, reading: reading)
+            target: target, mode: mode, interaction: interaction, feedback: mission.feedback,
+            reading: reading, instruction: instruction)
         let source = ScopeReader(bound, mode: mode, reading: reading)
         let keys = OperationTakeover(mode: mode) { [weak self] in self?.intervene($0) }
         try keys.listen(to: target.pid)
         start(
             Mission(
                 mission.instruction, feedback: .events, attention: mission.attention, stopText: mission.stopText),
-            source: source, target: bound.label,
+            source: source, target: bound.label, resume: session.status == .paused,
             scriptEnabled: scriptEnabled, imageSource: imageSource, screen: screen, review: review
         ) {
             [weak self] job, _ in
@@ -407,11 +424,10 @@ package final class Monitor {
 
     private func endControl(_ reason: ActionError) {
         guard control != nil else { return }
+        pause()
         if case .finished = reason {
-            stop()
             post(.summary, reason.localizedDescription)
         } else {
-            pause()
             switch reason {
             case .question, .interrupted: post(.problem, reason.localizedDescription)
             default: post(.problem, "本机操作保护 · " + reason.localizedDescription + "\n任务已暂停，请核对后再继续。")
@@ -465,10 +481,15 @@ package final class Monitor {
         }
     }
 
-    /// Retire the answer immediately. The capture stream remains bound during instruction planning.
+    /// Observation can keep its capture stream. Retire the entire tool loop
+    /// before re-planning, including any pending confirmation and held input.
     package func beginRevision() {
-        guard active, control == nil else { return }
-        retireTurn("已提交新指令，旧指令的回答已撤销。")
+        guard active else { return }
+        if control == nil {
+            retireTurn("已提交新指令，旧指令的回答已撤销。")
+        } else {
+            cancelWork(reason: "已提交新指令，旧操作已停止。")
+        }
         session.pause()
     }
 
@@ -856,6 +877,16 @@ package final class Monitor {
                     self.post(.problem, detail)
                     return
                 }
+                if run == self.run, self.control != nil, let action = error as? ActionError,
+                    case .finished = action
+                {
+                    // A verified finish retires tools and input listeners but leaves
+                    // the conversation available for a new, explicit instruction.
+                    self.session.complete(job, reply: action.localizedDescription, at: self.now)
+                    self.finishTurn(.published, result: action.localizedDescription)
+                    self.endControl(action)
+                    return
+                }
                 let failure = (error as? CaptureProblem)?.localizedDescription ?? ModelError.message(for: error)
                 let detail = failure + " 稍后自动重试。"
                 self.session.fail(job, reason: detail, at: self.now)
@@ -864,11 +895,7 @@ package final class Monitor {
                     self.pendingTurn?.answer = raw
                 }
                 if let action = error as? ActionError {
-                    if case .finished = action {
-                        self.finishTurn(.published, result: action.localizedDescription)
-                    } else {
-                        self.finishTurn(.blocked, result: action.localizedDescription)
-                    }
+                    self.finishTurn(.blocked, result: action.localizedDescription)
                 } else {
                     self.finishTurn(.failed, result: failure)
                 }
@@ -1035,7 +1062,8 @@ package final class Monitor {
         }
         let evidence = material.trimmingCharacters(in: .whitespacesAndNewlines)
         let input = DecisionInput(
-            task: job.mission.instruction, evidence: evidence, answer: candidate, kind: kind,
+            task: control?.instruction ?? job.mission.instruction, evidence: evidence, answer: candidate,
+            kind: kind,
             changesOnly: job.mission.feedback == .continuous && !job.initial && !job.changes.isEmpty,
             history: job.followUpHistory, reported: job.reported,
             visual: !session.isCurrent(job)

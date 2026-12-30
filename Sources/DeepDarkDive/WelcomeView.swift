@@ -24,7 +24,7 @@ struct WelcomeView: View {
                             .foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 9) {
-                        ModelConnection(desk: desk, title: "连接本机接口")
+                        ModelConnection(desk: desk, title: "连接本机接口", profile: $desk.models[.main])
                         if !desk.issue.isEmpty {
                             Text(desk.issue).font(.callout).foregroundStyle(.orange)
                         }

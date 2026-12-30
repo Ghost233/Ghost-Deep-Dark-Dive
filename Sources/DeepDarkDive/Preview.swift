@@ -88,13 +88,14 @@ enum Preview {
             desk.prompt = original
             desk.mode = .watch
             desk.page = .defense
-            desk.decisions = DecisionSettings(saved: nil, previous: nil, address: desk.address)
             try save(CommandView(desk: desk).frame(width: focus.width, height: focus.height), "defense-min")
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "defense")
-            desk.decisions.screen.model = "local-fast"
-            desk.decisions.screen.enabled = true
-            desk.decisions.review.model = "local-check"
-            desk.decisions.review.enabled = true
+            let reviewID = desk.models.add()
+            desk.models.select(reviewID, for: .review)
+            desk.models[.review].name = "本机复核"
+            desk.models[.review].model = "local-check"
+            desk.models.screenEnabled = true
+            desk.models.reviewEnabled = true
             desk.scriptPage = .cases
             try save(CommandView(desk: desk).frame(width: focus.width, height: focus.height), "cases-min")
             try save(CommandView(desk: desk).frame(width: 470, height: 650), "cases")
@@ -104,10 +105,14 @@ enum Preview {
             desk.results[.screen] = "样例通过 · 已标记疑点 · 0.56 秒"
             desk.results[.review] = "样例通过 · 已识别矛盾 · 0.82 秒"
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "judges")
-            desk.decisions.scriptEnabled = false
+            desk.models.scriptEnabled = false
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "skip")
-            desk.decisions.scriptEnabled = true
+            desk.models.scriptEnabled = true
+            desk.page = .brain
+            try save(CommandView(desk: desk).frame(width: 464, height: 620), "brain")
             desk.page = .model
+            try save(CommandView(desk: desk).frame(width: 464, height: 620), "profiles")
+            desk.editingProfile = desk.models[.main].id
             try save(CommandView(desk: desk).frame(width: 464, height: 620), "model")
             desk.modelSettings.effort = .low
             desk.modelSettings.thinkingBudget = 735

@@ -227,7 +227,7 @@ struct MonitorTests {
         var shown = [String]()
         monitor.show = { shown.append($0.body) }
         monitor.start(
-            Mission("读取可见状态", feedback: .continuous, manualContinuous: true),
+            Mission("读取可见状态", feedback: .continuous, sampledContinuous: true),
             source: FixtureReader(), scriptEnabled: true, screen: { _ in .escalate },
             review: { input in
                 #expect(input.answer == original || input.answer == fact)

@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import Security
 
-enum ModelRole: String, CaseIterable {
+enum ModelRole: String, CaseIterable, Codable {
     case main, screen, review
 
     var label: String {
@@ -59,7 +59,7 @@ actor ModelKeychain {
     }
 }
 
-/// The credential is scoped to one role and base URL. Consent also covers the
+/// The credential is scoped to one profile and base URL. Consent also covers the
 /// selected protocol and model. Neither a test nor a copied URL grants consent.
 @MainActor @Observable
 final class ModelAccess {
@@ -67,9 +67,9 @@ final class ModelAccess {
     private let keychain: ModelKeychain
     private var approvals: [String: [String]]
     private var remembered: Set<String>
-    private var drafts: [ModelRole: (base: URL?, value: String)] = [:]
+    private var drafts: [String: (base: URL?, value: String)] = [:]
     private var loaded: [String: String] = [:]
-    private(set) var saving: Set<ModelRole> = []
+    private(set) var saving: Set<String> = []
 
     init(defaults: UserDefaults, keychain: ModelKeychain = ModelKeychain()) {
         self.defaults = defaults
@@ -78,12 +78,12 @@ final class ModelAccess {
         remembered = Set(defaults.stringArray(forKey: "savedModelKeys") ?? [])
     }
 
-    func approved(_ role: ModelRole, endpoint: Endpoint, api: DecisionRoute.API) -> Bool {
-        approvals[role.rawValue] == [endpoint.base.absoluteString, endpoint.model, api.rawValue]
+    func approved(_ profile: String, endpoint: Endpoint, api: DecisionRoute.API) -> Bool {
+        approvals[profile] == [endpoint.base.absoluteString, endpoint.model, api.rawValue]
     }
 
-    func approve(_ role: ModelRole, endpoint: Endpoint?, api: DecisionRoute.API = .chat) {
-        approvals[role.rawValue] = endpoint.map { [$0.base.absoluteString, $0.model, api.rawValue] }
+    func approve(_ profile: String, endpoint: Endpoint?, api: DecisionRoute.API = .chat) {
+        approvals[profile] = endpoint.map { [$0.base.absoluteString, $0.model, api.rawValue] }
         persistApprovals()
     }
 
@@ -91,41 +91,41 @@ final class ModelAccess {
         // An ephemeral key may select a different upstream account than an
         // anonymous request. Its consent must not survive the key.
         var persistent = approvals
-        for role in drafts.keys { persistent[role.rawValue] = nil }
+        for profile in drafts.keys { persistent[profile] = nil }
         defaults.set(persistent, forKey: "modelApprovals")
     }
 
-    func draft(_ role: ModelRole) -> String { drafts[role]?.value ?? "" }
+    func draft(_ profile: String) -> String { drafts[profile]?.value ?? "" }
 
-    func clearDraft(_ role: ModelRole) {
-        drafts[role] = nil
+    func clearDraft(_ profile: String) {
+        drafts[profile] = nil
         persistApprovals()
     }
 
-    func revoke(_ role: ModelRole) {
-        if approvals[role.rawValue] != nil { approve(role, endpoint: nil) }
+    func revoke(_ profile: String) {
+        if approvals[profile] != nil { approve(profile, endpoint: nil) }
     }
 
-    func edit(_ role: ModelRole, value: String, base: URL? = nil) {
-        drafts[role] = value.isEmpty ? nil : (base, value)
-        revoke(role)
+    func edit(_ profile: String, value: String, base: URL? = nil) {
+        drafts[profile] = value.isEmpty ? nil : (base, value)
+        revoke(profile)
     }
 
-    private func account(_ role: ModelRole, _ base: URL) -> String {
-        role.rawValue + " " + base.absoluteString
+    private func account(_ profile: String, _ base: URL) -> String {
+        profile + " " + base.absoluteString
     }
 
-    func saved(_ role: ModelRole, base: URL) -> Bool {
-        remembered.contains(account(role, base))
+    func saved(_ profile: String, base: URL) -> Bool {
+        remembered.contains(account(profile, base))
     }
 
-    func save(_ role: ModelRole, base: URL, remove: Bool) async throws {
-        guard saving.insert(role).inserted else { return }
-        defer { saving.remove(role) }
-        let id = account(role, base)
-        let value = draft(role).trimmingCharacters(in: .whitespacesAndNewlines)
+    func save(_ profile: String, base: URL, remove: Bool) async throws {
+        guard saving.insert(profile).inserted else { return }
+        defer { saving.remove(profile) }
+        let id = account(profile, base)
+        let value = draft(profile).trimmingCharacters(in: .whitespacesAndNewlines)
         if !remove {
-            guard drafts[role]?.base == base else { throw CancellationError() }
+            guard drafts[profile]?.base == base else { throw CancellationError() }
             try ModelClient.validateAPIKey(value)
         }
         try await keychain.write(remove ? nil : value, account: id)
@@ -134,24 +134,36 @@ final class ModelAccess {
         loaded[id] = remove ? nil : value
     }
 
-    func resolve(_ role: ModelRole, base: URL) async throws -> String {
-        let id = account(role, base)
-        if draft(role).isEmpty, remembered.contains(id), loaded[id] == nil {
+    func forget(_ profile: String) async throws {
+        guard saving.insert(profile).inserted else { return }
+        defer { saving.remove(profile) }
+        for id in remembered.filter({ $0.hasPrefix(profile + " ") }) {
+            try await keychain.write(nil, account: id)
+            loaded[id] = nil
+            remembered.remove(id)
+            defaults.set(remembered.sorted(), forKey: "savedModelKeys")
+        }
+        edit(profile, value: "")
+    }
+
+    func resolve(_ profile: String, base: URL) async throws -> String {
+        let id = account(profile, base)
+        if draft(profile).isEmpty, remembered.contains(id), loaded[id] == nil {
             let key = try await keychain.read(id)
             try Task.checkCancellation()
             loaded[id] = key
         }
-        return try key(role, base: base)
+        return try key(profile, base: base)
     }
 
-    func key(_ role: ModelRole, base: URL) throws -> String {
-        let value = draft(role).trimmingCharacters(in: .whitespacesAndNewlines)
+    func key(_ profile: String, base: URL) throws -> String {
+        let value = draft(profile).trimmingCharacters(in: .whitespacesAndNewlines)
         if !value.isEmpty {
-            guard drafts[role]?.base == base else { throw CancellationError() }
+            guard drafts[profile]?.base == base else { throw CancellationError() }
             try ModelClient.validateAPIKey(value)
             return value
         }
-        let id = account(role, base)
+        let id = account(profile, base)
         guard remembered.contains(id) else { return "" }
         guard let key = loaded[id] else { throw ModelError.keychain }
         return key

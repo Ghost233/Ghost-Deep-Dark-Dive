@@ -60,13 +60,13 @@ struct ObservationMemoryTests {
                 values.joined(separator: "\n"), at: Double(image), source: "AX + 画面", jpeg: Data([image]),
                 hasTextEvidence: true, recurringMotion: true, windowIDs: [1], displayedAt: Double(image))
         }
-        let mode = Mission("告诉我实质变化", feedback: .continuous, manualContinuous: true)
+        let mode = Mission("告诉我实质变化", feedback: .continuous, sampledContinuous: true)
         let a = board("59秒")
         let b = board("1分0秒", image: 1)
         #expect(b.canMergeVisualChanges(from: a, for: mode))
         let pair = b.comparisonLines(from: a.text, for: mode)
         #expect(pair.before == pair.after)
-        let timed = Mission("汇报计时", feedback: .continuous, attention: [.clock], manualContinuous: true)
+        let timed = Mission("汇报计时", feedback: .continuous, attention: [.clock], sampledContinuous: true)
         #expect(!b.canMergeVisualChanges(from: a, for: timed))
         #expect(!board("1分0秒", state: "等待确认", image: 2).canMergeVisualChanges(from: a, for: mode))
         let measurement = WindowSnapshot("Button 网络延迟 3秒\nStaticText 3秒", at: 1)
@@ -80,7 +80,7 @@ struct ObservationMemoryTests {
         let rows = (1...34).map { "Row 展厅 \($0) 布展中" }
         let page = menu + rows.joined(separator: "\n") + String(repeating: "\nStaticText 说明文字", count: 500)
         var s = Session()
-        s.start(Mission("逐项汇报", feedback: .continuous, manualContinuous: true), at: 0)
+        s.start(Mission("逐项汇报", feedback: .continuous, sampledContinuous: true), at: 0)
         for i: UInt8 in 1...2 {
             let image = WindowSnapshot(
                 page + "\nStaticText 南楼 \(i) 件", at: Double(i), source: "AX + 画面", jpeg: Data([i]),

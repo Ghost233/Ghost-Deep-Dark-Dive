@@ -101,27 +101,27 @@ struct NetworkTests {
         desk.address = a.endpoint.base.absoluteString
         desk.model = "service/example"
         desk.prompt = "这段任务文字不能发给未确认的服务"
-        desk.editKey(.main, value: "fixture-pin")
+        desk.editKey("main", value: "fixture-pin")
         // A previously scheduled catalogue request may still hold a different URL.
         #expect(throws: CancellationError.self) {
-            try desk.access.key(.main, base: b.endpoint.base)
+            try desk.access.key("main", base: b.endpoint.base)
         }
         desk.checkModel()
         try await waitForMonitor { !desk.checking }
-        #expect(desk.connection.contains("PINE") && !desk.confirmed(.main))
+        #expect(desk.connection.contains("PINE") && !desk.confirmed("main"))
         #expect(first.requests == 1 && first.packets.first?.contains("Authorization: Bearer fixture-pin") == true)
         #expect(first.packets.first?.contains(desk.prompt) == false)
         desk.start()
         await desk.waitForStart()
         #expect(desk.settings && desk.page == .model && !desk.monitor.active && first.requests == 1)
-        desk.confirm(.main, allowed: true)
-        #expect(desk.confirmed(.main))
+        desk.confirm("main", allowed: true)
+        #expect(desk.confirmed("main"))
         desk.settings = false
         #expect(!String(describing: defaults.persistentDomain(forName: suite)).contains("fixture-pin"))
         let fresh = Desk(defaults: defaults)
-        #expect(fresh.access.draft(.main).isEmpty && !fresh.confirmed(.main))
+        #expect(fresh.access.draft("main").isEmpty && !fresh.confirmed("main"))
         desk.address = b.endpoint.base.absoluteString
-        #expect(!desk.confirmed(.main))
+        #expect(!desk.confirmed("main"))
         desk.checkModel()
         try await waitForMonitor { !desk.checking }
         #expect(other.requests == 1 && other.packets.first?.lowercased().contains("authorization:") == false)
@@ -699,7 +699,7 @@ extension NetworkTests {
         let board = "Row 东厅 开放 27 人\nRow 西厅 施工\nRow 南厅 开放 38 人\nStaticText 西厅 昨日 100%"
         var session = Session()
         session.start(
-            Mission("列出开放展厅和人数", feedback: .continuous, manualContinuous: true, listOverview: true),
+            Mission("列出开放展厅和人数", feedback: .continuous, sampledContinuous: true, listOverview: true),
             at: 0)
         session.observe(
             WindowSnapshot(

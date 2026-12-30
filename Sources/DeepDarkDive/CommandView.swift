@@ -190,7 +190,7 @@ struct CommandView: View {
                 .accessibilityLabel("切换到实时浮窗")
             IconButton(desk.settings ? "chevron.left" : "gearshape", desk.settings ? "返回任务" : "设置") {
                 desk.refresh()
-                if !desk.settings { desk.page = desk.permissionHint == nil ? .model : .access }
+                if !desk.settings { desk.page = desk.permissionHint == nil ? .brain : .access }
                 desk.settings.toggle()
             }
             .disabled(desk.opening)
@@ -272,7 +272,12 @@ struct CommandView: View {
 
     private var delivery: some View {
         HStack(spacing: 6) {
-            if desk.mode.acts {
+            if desk.readingInControlMode {
+                Label("本轮只读", systemImage: "eye")
+                Spacer()
+                Text(desk.monitor.session.mission?.feedback.label ?? desk.deliveryHint)
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if desk.mode.acts {
                 Image(systemName: "hand.raised.fill").foregroundStyle(tint)
                 Text("每轮最多 20 步 · Esc 暂停，连按两次强制终止").font(.callout)
                 Spacer()
@@ -306,7 +311,7 @@ struct CommandView: View {
                         .foregroundStyle(tint)
                     Text(desk.targetLabel).font(.headline).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(desk.mode.acts ? desk.mode.rawValue + "（实验性）" : desk.mode.rawValue)
+                    Text(desk.modeLabel)
                         .font(.caption).foregroundStyle(tint)
                     IconButton("pencil", "暂停并修改任务或范围") { desk.monitor.pause() }
                 }
@@ -318,34 +323,43 @@ struct CommandView: View {
                 history.padding(.horizontal, 16).padding(.vertical, 12)
             }.frame(maxHeight: .infinity)
             Divider()
-            VStack(spacing: 11) {
-                if let message = desk.monitor.confirmation {
-                    ActionConfirmation(monitor: desk.monitor, message: message)
-                } else if desk.mode.acts {
-                    Text("Esc 暂停 · 连按两次 Esc 强制终止").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    HStack(spacing: 8) {
-                        TextField("补充要求或追问…", text: $desk.followUp)
-                            .textFieldStyle(.plain).focused($typing).onSubmit(desk.sendFollowUp).disabled(
-                                desk.opening
-                            )
-                            .accessibilityLabel("补充要求或追问").onAppear { typing = true }
-                        Button(action: desk.sendFollowUp) {
-                            Image(systemName: "arrow.up.circle.fill").font(.system(size: 23))
-                                .foregroundStyle(desk.canFollowUp ? Color.dive : .secondary)
-                        }.disabled(!desk.canFollowUp).buttonStyle(.plain).accessibilityLabel("发送补充要求")
-                            .keyboardShortcut(.return, modifiers: .command)
-                    }
-                    .padding(.horizontal, 11).frame(height: 41).well()
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(typing ? tint.opacity(0.6) : .clear))
-                }
-                actions
-            }.padding(14)
+            actions.padding(14)
         }
+    }
+
+    private var instructionField: some View {
+        HStack(spacing: 8) {
+            TextField("补充要求或追问…", text: $desk.followUp)
+                .textFieldStyle(.plain).focused($typing).onSubmit(desk.sendFollowUp)
+                .accessibilityLabel("补充要求或追问")
+            Button(action: desk.sendFollowUp) {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 23))
+                    .foregroundStyle(desk.canFollowUp ? Color.dive : .secondary)
+            }.disabled(!desk.canFollowUp).buttonStyle(.plain).accessibilityLabel("发送补充要求")
+                .keyboardShortcut(.return, modifiers: .command)
+        }
+        .padding(.horizontal, 11).frame(height: 41).well()
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(typing ? tint.opacity(0.6) : .clear))
     }
 
     private var actions: some View {
         VStack(spacing: 8) {
+            if desk.canEditSession && !desk.opening && !desk.showsTurns {
+                if let message = desk.monitor.confirmation {
+                    ActionConfirmation(monitor: desk.monitor, message: message)
+                } else {
+                    if desk.awaitingInstruction {
+                        Text("本轮完成，已停止操作。可以继续输入指令。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if desk.readingInControlMode {
+                        Text("当前指令只需读取。本轮不操作，可继续输入新指令。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if desk.currentMode.acts {
+                        Text("Esc 暂停 · 连按两次 Esc 强制终止").font(.caption).foregroundStyle(.secondary)
+                    }
+                    instructionField
+                }
+            }
             if let label = desk.pendingStatus { PendingLine(label: label) }
             HStack(spacing: 8) {
                 if desk.opening {
@@ -358,7 +372,7 @@ struct CommandView: View {
                     } label: {
                         Label("暂停", systemImage: "pause.fill").frame(maxWidth: .infinity, minHeight: 32).well()
                     }.buttonStyle(.plain)
-                } else {
+                } else if !desk.awaitingInstruction {
                     Button(action: desk.start) {
                         HStack {
                             Spacer()
@@ -386,7 +400,7 @@ struct CommandView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("最近反馈").font(.callout.weight(.semibold))
-                if !desk.mode.acts, let mission = desk.monitor.session.mission {
+                if !desk.currentMode.acts, let mission = desk.monitor.session.mission {
                     Text(mission.feedback.label)
                 }
                 Spacer()

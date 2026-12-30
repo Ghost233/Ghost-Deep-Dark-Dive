@@ -9,7 +9,7 @@ package enum Feedback: Equatable, Sendable {
 package struct Mission: Equatable, Sendable {
     package let instruction: String
     package let feedback: Feedback
-    let manualContinuous: Bool
+    let sampledContinuous: Bool
     let listOverview: Bool
     package enum Attention: String, CaseIterable, Decodable, Sendable {
         case everyChange, clock, selection, visual, exact, currentOnly, stillPresent, idleOnly
@@ -28,17 +28,17 @@ package struct Mission: Equatable, Sendable {
 
     func allowsSnapshot(withImage: Bool) -> Bool {
         guard !requiresPresentSignal, !attention.contains(.currentOnly) else { return false }
-        return (!requiresExactFormat && !tracksVisualDetails) || (manualContinuous && withImage)
+        return (!requiresExactFormat && !tracksVisualDetails) || (sampledContinuous && withImage)
     }
 
     package init(
         _ instruction: String, feedback: Feedback, attention: Set<Attention> = [], idleSeconds: Int? = nil,
-        stopText: String = "", manualContinuous: Bool = false, listOverview: Bool = false
+        stopText: String = "", sampledContinuous: Bool = false, listOverview: Bool = false
     ) {
         self.instruction = instruction
         self.feedback = feedback
-        self.manualContinuous = manualContinuous && feedback == .continuous
-        self.listOverview = self.manualContinuous && listOverview
+        self.sampledContinuous = sampledContinuous && feedback == .continuous
+        self.listOverview = self.sampledContinuous && listOverview
         self.attention = attention
         self.idleSeconds = idleSeconds
         self.stopText = stopText
@@ -60,7 +60,7 @@ struct AXComparison {
         self.init(mission.attention, continuous: mission.feedback == .continuous)
         // Following every list update need not turn each elapsed second into a new row.
         if mission.listOverview { skipClock = !mission.attention.contains(.clock) }
-        compareLabels = mission.manualContinuous && skipClock
+        compareLabels = mission.sampledContinuous && skipClock
     }
 
     /// Some buttons repeat the entire sequence of accessible labels in their name.
@@ -219,7 +219,7 @@ package struct WindowSnapshot: Sendable {
     /// Only the live reader can attest that a single, stationary AX element accounts for
     /// the entire pixel delta. A second edit or any unaccounted-for pixels still need analysis.
     func isPresentationEdit(from previous: WindowSnapshot, for mission: Mission) -> Bool {
-        guard mission.manualContinuous, !mission.tracksVisualDetails,
+        guard mission.sampledContinuous, !mission.tracksVisualDetails,
             textOnlyChange, hasAXLabels, source == previous.source, coverage == previous.coverage,
             images.count == 1, previous.images.count == 1, hasTextEvidence, previous.hasTextEvidence,
             let displayedAt, let prior = previous.displayedAt, displayedAt > prior, windowIDs.count == 1,

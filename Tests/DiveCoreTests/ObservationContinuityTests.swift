@@ -44,7 +44,7 @@ struct ObservationContinuityTests {
         let monitor = Monitor()
         defer { monitor.stop() }
         let baseline = "东门 开放\n南门 开放"
-        let task = Mission("逐项汇报开放区域", feedback: .continuous, manualContinuous: true, listOverview: true)
+        let task = Mission("逐项汇报开放区域", feedback: .continuous, sampledContinuous: true, listOverview: true)
         monitor.start(
             task, source: Board(), scriptEnabled: true, imageSource: try Endpoint(),
             screen: { input in
@@ -84,7 +84,7 @@ struct ObservationContinuityTests {
     func visibleRowsWithPictures() throws {
         let mission = Mission(
             "看各展厅进度", feedback: .continuous, attention: [.everyChange],
-            manualContinuous: true, listOverview: true)
+            sampledContinuous: true, listOverview: true)
         var session = Session()
         session.start(mission, at: 0)
         func frame(_ index: UInt8, id: UInt32 = 1, include: Bool = true) -> WindowSnapshot {
@@ -139,7 +139,7 @@ struct ObservationContinuityTests {
         }
         let mission = Mission(
             "看各展厅的布置情况", feedback: .continuous, attention: [.everyChange],
-            manualContinuous: true, listOverview: true)
+            sampledContinuous: true, listOverview: true)
         var s = Session()
         s.start(mission, at: 0)
         s.observe(snapshot(1, "StaticText 10秒\nTextField 草稿"))
@@ -174,7 +174,7 @@ struct ObservationContinuityTests {
     @Test("同帧补读不会重报已发图片，没有有效回答时新证据仅重试一次", arguments: ["before", "after", "blocked", "silent"])
     func sameFrameOCR(kind: String) throws {
         var session = Session()
-        session.start(Mission("告诉我画面读数", feedback: .continuous, manualContinuous: true), at: 0)
+        session.start(Mission("告诉我画面读数", feedback: .continuous, sampledContinuous: true), at: 0)
         let photo = WindowSnapshot("", at: 1, source: "画面", jpeg: Data([1]), windowIDs: [9], displayedAt: 1)
         let enriched = WindowSnapshot(
             "读数 122", at: 2, source: "OCR + 画面", jpeg: Data([1]),
@@ -208,7 +208,7 @@ struct ObservationContinuityTests {
         var s = Session()
         s.start(
             Mission(
-                "观察所选范围", feedback: .continuous, attention: attention, manualContinuous: true,
+                "观察所选范围", feedback: .continuous, attention: attention, sampledContinuous: true,
                 listOverview: kind != "editor"), at: 0)
         for i: UInt8 in 1...2 {
             let label = kind == "clock" ? "StaticText \(i)秒" : "TextField 字符 \(i)"
@@ -238,7 +238,7 @@ struct ObservationContinuityTests {
         }
         let mission = Mission(
             "持续汇报进度", feedback: .continuous, attention: approved ? [.exact, .stillPresent] : [.exact],
-            manualContinuous: true)
+            sampledContinuous: true)
         monitor.start(
             mission,
             source: source, scriptEnabled: true, imageSource: try Endpoint(),
@@ -291,7 +291,7 @@ struct ObservationContinuityTests {
             #expect(input.evidence.contains("末尾新增") && !input.evidence.contains("北馆"))
         }
         monitor.start(
-            Mission("跟进场馆进度", feedback: .continuous, manualContinuous: true), source: source,
+            Mission("跟进场馆进度", feedback: .continuous, sampledContinuous: true), source: source,
             scriptEnabled: true,
             screen: {
                 try check($0, .screen)

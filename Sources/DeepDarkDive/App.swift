@@ -215,8 +215,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return ("exclamationmark.triangle.fill", reason, .systemOrange)
             }
             if monitor.active {
-                return desk.mode.acts ? ("hand.tap.fill", "实验性操作中", .systemOrange) : ("eye.fill", "观察中", nil)
+                return desk.currentMode.acts
+                    ? ("hand.tap.fill", "实验性操作中", .systemOrange) : ("eye.fill", "观察中", nil)
             }
+            if desk.awaitingInstruction { return ("checkmark.circle", "等待指令", nil) }
             if monitor.session.status == .paused { return ("pause.circle", "已暂停", .systemOrange) }
             if case .unreadable = monitor.session.status { return ("eye.slash", "读取暂停", .systemOrange) }
             return ("chevron.down.2", desk.status.0, nil)
@@ -300,7 +302,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    func applicationWillTerminate(_ notification: Notification) { desk.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        desk.settings = false
+        desk.stop()
+    }
 }
 
 #if DEBUG

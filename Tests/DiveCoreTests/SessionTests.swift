@@ -10,7 +10,7 @@ struct SessionTests {
         for flags: Set<Mission.Attention> in [[], [.stillPresent, .exact], [.currentOnly]] {
             var session = Session()
             session.start(
-                Mission("持续报告读数", feedback: .continuous, attention: flags, manualContinuous: true), at: 0)
+                Mission("持续报告读数", feedback: .continuous, attention: flags, sampledContinuous: true), at: 0)
             func read(_ i: Int, window: UInt32 = 8) {
                 session.observe(
                     WindowSnapshot(
@@ -45,7 +45,7 @@ struct SessionTests {
     @Test("连续回顾可对照首份概览和近期反馈，撤销后迟到的原答不进入记忆")
     func sampledHistory() throws {
         var s = Session()
-        s.start(Mission("持续观察", feedback: .continuous, manualContinuous: true), at: 0)
+        s.start(Mission("持续观察", feedback: .continuous, sampledContinuous: true), at: 0)
         func frame(_ i: UInt8) -> WindowSnapshot {
             WindowSnapshot("画布", at: Double(i), jpeg: Data([i]), windowIDs: [4], displayedAt: Double(i))
         }
@@ -76,7 +76,7 @@ struct SessionTests {
             [.visual], [.visual, .currentOnly], [.visual, .exact], [.visual, .numberOnly],
         ] {
             var s = Session()
-            s.start(Mission("观察图形", feedback: .continuous, attention: flags, manualContinuous: true), at: 0)
+            s.start(Mission("观察图形", feedback: .continuous, attention: flags, sampledContinuous: true), at: 0)
             let hasTitle = flags.contains(.currentOnly)
             func frame(_ i: UInt8) -> WindowSnapshot {
                 WindowSnapshot(
@@ -196,7 +196,7 @@ struct SessionTests {
 
     @Test("行名中带有操作入口时，同时保留控件角色，不把无关按钮送进列表对照")
     func actionInRow() throws {
-        let task = Mission("有新展品到场时告诉我", feedback: .continuous, manualContinuous: true, listOverview: true)
+        let task = Mission("有新展品到场时告诉我", feedback: .continuous, sampledContinuous: true, listOverview: true)
         var s = Session()
         s.start(task, at: 0)
         func frame(_ rows: String, _ n: UInt8) -> WindowSnapshot {
@@ -223,7 +223,7 @@ struct SessionTests {
     @Test("详情只使用同一窗口最新取样，不会在暂停或切换窗口后沿用")
     func overviewDetails() throws {
         var s = Session()
-        let mission = Mission("看看各展台", feedback: .continuous, manualContinuous: true, listOverview: true)
+        let mission = Mission("看看各展台", feedback: .continuous, sampledContinuous: true, listOverview: true)
         s.start(mission, at: 0)
         func image(_ i: UInt8, id: UInt32 = 1) -> WindowSnapshot {
             WindowSnapshot(
@@ -273,7 +273,7 @@ struct SessionTests {
         let mission = Mission(
             "逐项汇报每次变化", feedback: .continuous,
             attention: trackClock ? [.everyChange, .clock] : [.everyChange, .stillPresent],
-            manualContinuous: true, listOverview: true)
+            sampledContinuous: true, listOverview: true)
         session.start(mission, at: 0)
         for i: UInt8 in 1...2 {
             session.observe(
@@ -292,16 +292,16 @@ struct SessionTests {
         }
     }
 
-    @Test("手选持续输出首轮按取样事实汇报，最后一次变化无需下一帧唤醒")
-    func manualOverview() throws {
+    @Test("手选或自动规划的持续输出都按取样汇报，最后一次变化无需下一帧唤醒", arguments: [true, false])
+    func manualOverview(automatic: Bool) throws {
         let prefs = try JSONDecoder().decode(
             TaskPlan.Preferences.self,
             from: Data(
-                #"{"listOverview":false,"delivery":"events","interval":0,"idle":0,"attention":[],"stopText":""}"#
+                #"{"listOverview":false,"delivery":"\#(automatic ? "continuous" : "events")","interval":0,"idle":0,"attention":[],"stopText":""}"#
                     .utf8))
         let plan = TaskPlan(route: .init(apps: ["current"], mode: .observe), preferences: prefs)
-        let mission = plan.mission("持续观察", override: .continuous)
-        #expect(plan.mission("持续观察").feedback == .events)
+        let mission = plan.mission("持续观察", override: automatic ? nil : .continuous)
+        #expect(plan.mission("持续观察").feedback == (automatic ? .continuous : .events))
         var s = Session()
         s.start(mission, at: 0)
         func frame(_ i: UInt8, _ t: Double) -> WindowSnapshot {

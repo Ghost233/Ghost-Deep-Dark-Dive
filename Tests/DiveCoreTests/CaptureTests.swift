@@ -79,7 +79,7 @@ struct CaptureTests {
         reading.append(role: "AXRow", text: "乙", row: nil)
         #expect(reading.overview == "Row 甲\nRow 乙")
         var session = Session()
-        session.start(Mission("列出展品", feedback: .continuous, manualContinuous: true, listOverview: true), at: 0)
+        session.start(Mission("列出展品", feedback: .continuous, sampledContinuous: true, listOverview: true), at: 0)
         reading.append(role: "AXRow", text: "丙\n已入场", row: nil)
         session.observe(
             WindowSnapshot(

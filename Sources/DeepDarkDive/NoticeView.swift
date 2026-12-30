@@ -123,7 +123,7 @@ struct RequestReadout: View {
                     }
                 }.lineLimit(1).font(.callout.monospacedDigit())
             } else if !compact {
-                let activeHint = desk.mode.acts ? "Esc 暂停 · 连按两次 Esc 强制终止" : "当前没有请求 · 继续观察新进展"
+                let activeHint = desk.currentMode.acts ? "Esc 暂停 · 连按两次 Esc 强制终止" : "当前没有请求 · 继续观察新进展"
                 Text(desk.monitor.active ? activeHint : "当前没有请求").font(.callout).foregroundStyle(.secondary)
             }
             if let reply = desk.monitor.lastAnswer {
@@ -174,7 +174,7 @@ struct LiveView: View {
     }
 
     private func beginEditing() {
-        guard !desk.mode.acts, !desk.opening, !desk.showsWelcome else {
+        guard desk.canEditSession || !desk.mode.acts, !desk.opening, !desk.showsWelcome else {
             desk.openTask()
             return
         }
@@ -190,10 +190,10 @@ struct LiveView: View {
     }
 
     private var editor: some View {
-        let running = desk.monitor.active
+        let running = desk.canEditSession
         let canSend = running ? desk.canFollowUp : desk.ready && !desk.checking
         func send() {
-            guard canSend, !desk.mode.acts, !desk.opening else { return }
+            guard canSend, running || !desk.mode.acts, !desk.opening else { return }
             finishEditing()
             if running { desk.sendFollowUp() } else { desk.start() }
         }
@@ -259,7 +259,7 @@ struct LiveView: View {
                             desk.monitor.sample == nil
                                 ? "正在读取当前内容…"
                                 : desk.monitor.session.status == .analyzing
-                                    ? "正在分析本次读取的内容…" : desk.mode.acts ? "等待目标窗口更新。" : "正在观察，等待相关变化。"
+                                    ? "正在分析本次读取的内容…" : desk.currentMode.acts ? "等待目标窗口更新。" : "正在观察，等待相关变化。"
                         )
                         .foregroundStyle(.secondary)
                     } else if let previous = desk.monitor.session.messages.last {
@@ -313,7 +313,7 @@ struct LiveView: View {
                 if current?.separateSampleLabel == true {
                     Text("取样回顾").lineLimit(1)
                 } else {
-                    Text(desk.mode.acts ? desk.mode.rawValue + "（实验性）" : desk.mode.rawValue).lineLimit(1)
+                    Text(desk.modeLabel).lineLimit(1)
                 }
                 Spacer()
                 if moreBelow, current != nil {
@@ -328,12 +328,14 @@ struct LiveView: View {
                         desk.showsModel.toggle()
                     }
                 }
-                if desk.monitor.active {
-                    if !desk.mode.acts && !desk.opening && !editing {
+                if desk.canEditSession {
+                    if desk.monitor.confirmation == nil && !desk.opening && !editing {
                         IconButton("text.bubble", "补充要求或追问", action: beginEditing)
                     }
-                    IconButton("pause.fill", desk.mode.acts ? "暂停操作，连按两次 Esc 强制终止" : "暂停") {
-                        desk.monitor.pause()
+                    if desk.monitor.active {
+                        IconButton("pause.fill", desk.currentMode.acts ? "暂停操作，连按两次 Esc 强制终止" : "暂停") {
+                            desk.monitor.pause()
+                        }
                     }
                 } else {
                     Button(desk.monitor.session.status == .paused ? "查看并处理" : "打开任务", action: desk.openTask)

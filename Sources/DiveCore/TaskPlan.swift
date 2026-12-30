@@ -57,10 +57,13 @@ package struct TaskPlan: Sendable {
         let explicit =
             !marker.isEmpty && clause.count > marker.count && clause.contains(marker)
             && instruction.contains(clause)
+        // The menu chooses how to plan. The resulting delivery mode determines
+        // whether a slow reply can describe its original sample.
+        let feedback = override ?? delivery
         return Mission(
-            instruction, feedback: override ?? delivery, attention: preferences.attention,
+            instruction, feedback: feedback, attention: preferences.attention,
             idleSeconds: (1...3600).contains(preferences.idle) ? preferences.idle : nil,
-            stopText: explicit ? marker : "", manualContinuous: override == .continuous && !controls,
+            stopText: explicit ? marker : "", sampledContinuous: feedback == .continuous && !controls,
             listOverview: preferences.listOverview)
     }
 
@@ -122,6 +125,7 @@ package struct TaskPlan: Sendable {
             system: """
                 你是本机的应用选择器。只返回 JSON，先选 apps 再选 mode。
                 \(scope)
+                对同一任务的多轮要求，以用户最后一次明确指令为准。不要重做此前的操作。新的纯观察要求不授权继续操作。
                 mode 判断执行步骤是否要求改变目标应用里面的界面。要求选择不同条目、打开各项内容、展开查看、切换页面、输入文字、使用键鼠、剪贴板、打开网址或文件夹、控制游戏均为 control。按操作顺序排列应用。没有指定接收应用的操作使用 current。仅查看且不许编辑时，如需切换条目，仍选 control。已经显示的信息可以直接读，或用户不许操作时选 observe。若用户还明确要求打开或切到应用本身，分别用 open_and_control 或 open_and_observe。只启动应用选 open_only。任务无法理解则 unclear。
                 """,
             input: instruction, format: .taskPlan(choices))
@@ -180,7 +184,7 @@ package struct TaskPlan: Sendable {
         }
         return Prompt(
             system: """
-                理解用户交代的完整任务。只返回以下字段的 JSON。追加要求优先。不要自行推断用户没要求的行为。
+                理解用户交代的完整任务。只返回以下字段的 JSON。追加要求优先，新的明确要求覆盖冲突的旧要求，不重做此前的操作。不要自行推断用户没要求的行为。
                 interaction 只判断抵达目标后用户要做什么。先排除否定、举例和启动目标本身。根据下面的定义选一种。
                 repeat = 反复进入多项内容查看、轮流展开并报告。无需指定间隔。只是为了查看而点击、滚动、选择，也属于这种查看。
                 once = 逐一进入不同项目查看一遍。
