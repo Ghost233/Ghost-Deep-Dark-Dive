@@ -54,6 +54,7 @@ struct FrameFilter {
     private(set) var recurringMotion = false
     /// Normalized window coordinates, top left, like Accessibility.
     private(set) var changedBounds: CGRect?
+    private(set) var sampleSize = CGSize.zero
     // Vision uses normalized bottom-left coordinates. A nil region list invalidates the entire frame.
     private(set) var changedAreas: [CGRect]?
     private(set) var movingAreas: [CGRect] = []
@@ -160,6 +161,7 @@ struct FrameFilter {
             if right - left <= 1 && bottom - top < 24 { return false }
         }
         if sameSize && count <= regionLimit {
+            sampleSize = CGSize(width: 1 / CGFloat(w), height: 1 / CGFloat(h))
             changedBounds = CGRect(
                 x: CGFloat(left) / CGFloat(w), y: CGFloat(top) / CGFloat(h),
                 width: CGFloat(right - left + 1) / CGFloat(w), height: CGFloat(bottom - top + 1) / CGFloat(h))
@@ -194,18 +196,32 @@ struct SupplementalOCR {
     private var lines: [ScreenLine] = []
     private var dirty: [CGRect] = []
     private var nextScan: TimeInterval = 0
+    private var quietScan: TimeInterval = 0
+
+    func due(at time: TimeInterval) -> Bool { !dirty.isEmpty && time >= max(nextScan, quietScan) }
 
     mutating func text(
-        at time: TimeInterval, changes: [CGRect]?, motion: [CGRect] = [], recognize: () throws -> [ScreenLine]
+        at time: TimeInterval, changes: [CGRect]?, motion: [CGRect] = [], ready: Bool = true,
+        recognize: () throws -> [ScreenLine]
     ) -> String {
-        let changed = changes ?? [CGRect(x: 0, y: 0, width: 1, height: 1)]
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard ready else {
+            lines.removeAll()
+            dirty = [full]
+            return ""
+        }
+        let changed = changes ?? [full]
         if changes == nil { dirty.removeAll() }
         if !changed.isEmpty {
             lines.removeAll { line in changed.contains { $0.intersects(line.bounds) } }
             dirty.append(contentsOf: changed)
         }
+        // A health check between two blinks is not the end of the animation. This
+        // deadline affects only an idle pass. Changes elsewhere still get a normal scan.
+        let interval: TimeInterval = 3
+        quietScan = motion.isEmpty ? 0 : time + interval
         if time >= nextScan, dirty.contains(where: { !motion.contains($0) }) {
-            nextScan = time + 3
+            nextScan = time + interval
             let recognized = (try? recognize()) ?? []
             let new = recognized.filter { line in
                 dirty.contains { $0.intersects(line.bounds) } && !motion.contains { $0.intersects(line.bounds) }
@@ -323,6 +339,14 @@ package enum VisionReader {
 
     package static func recognize(_ image: CGImage) throws -> String {
         try lines(image).map(\.text).joined(separator: "\n")
+    }
+
+    /// A deferred pass must read the exact saved pixels, including any visibility mask.
+    static func lines(in data: Data) throws -> [ScreenLine] {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { throw CaptureProblem.failed }
+        return try lines(image)
     }
 
     static func lines(_ image: CGImage) throws -> [ScreenLine] {

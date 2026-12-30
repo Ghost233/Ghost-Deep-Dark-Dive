@@ -159,6 +159,7 @@ struct RequestReadout: View {
 struct LiveView: View {
     @Bindable var desk: Desk
     @State private var editing = false
+    @State private var moreBelow = false
     @FocusState private var typing: Bool
     private var current: Notice? { desk.monitor.draft ?? desk.monitor.lastNotice }
     private let corners = RoundedRectangle(cornerRadius: 17, style: .continuous)
@@ -218,9 +219,9 @@ struct LiveView: View {
                     DiveMark(size: 21)
                     Text(desk.targetLabel).font(.headline).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 2)
+                    StatusIndicator(desk: desk)
                 }
-                .overlay(PanelHandle()).help("拖动标题栏移动窗口")
-                StatusIndicator(desk: desk)
+                .overlay(PanelHandle()).help("拖动标题栏移动窗口，拖动边缘或四角调整大小")
                 Button(action: desk.reveal) {
                     Label("专注", systemImage: "rectangle.expand.vertical")
                 }.buttonStyle(.borderless).fixedSize().accessibilityLabel("切换到专注模式")
@@ -278,7 +279,14 @@ struct LiveView: View {
                     }
                 }.fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 15).padding(
-                        .vertical, compact ? 5 : 8)
+                        .vertical, compact ? 5 : 8
+                    )
+                    .onGeometryChange(for: Bool.self) { content in
+                        guard let viewport = content.bounds(of: .scrollView) else { return false }
+                        return content.size.height > viewport.maxY + 1
+                    } action: {
+                        moreBelow = $0
+                    }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(
                     desk.monitor.confirmation
@@ -308,6 +316,13 @@ struct LiveView: View {
                     Text(desk.mode.acts ? desk.mode.rawValue + "（实验性）" : desk.mode.rawValue).lineLimit(1)
                 }
                 Spacer()
+                if moreBelow, current != nil {
+                    ViewThatFits(in: .horizontal) {
+                        Label("向下滚动", systemImage: "chevron.down").fixedSize()
+                        Text("向下滚动").fixedSize()
+                        Image(systemName: "chevron.down").accessibilityLabel("向下滚动")
+                    }.help("向下滚动查看剩余内容，也可以切到专注模式查看完整反馈。")
+                }
                 if showModelControl {
                     IconButton("waveform.path.ecg", desk.showsModel ? "收起模型状态" : "展开模型状态") {
                         desk.showsModel.toggle()
@@ -331,8 +346,8 @@ struct LiveView: View {
                 .padding(.leading, 14).padding(.trailing, 21).frame(height: compact ? 29 : 33)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial.opacity(0.52), in: corners)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.47), in: corners)
+        .background(.ultraThinMaterial.opacity(0.44), in: corners)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.36), in: corners)
         .overlay(corners.strokeBorder(.primary.opacity(0.18)))
         .tint(.dive)
     }

@@ -10,6 +10,7 @@ package struct Mission: Equatable, Sendable {
     package let instruction: String
     package let feedback: Feedback
     let manualContinuous: Bool
+    let listOverview: Bool
     package enum Attention: String, CaseIterable, Decodable, Sendable {
         case everyChange, clock, selection, visual, exact, currentOnly, stillPresent, idleOnly
         case numberOnly, calculation, estimate
@@ -32,11 +33,12 @@ package struct Mission: Equatable, Sendable {
 
     package init(
         _ instruction: String, feedback: Feedback, attention: Set<Attention> = [], idleSeconds: Int? = nil,
-        stopText: String = "", manualContinuous: Bool = false
+        stopText: String = "", manualContinuous: Bool = false, listOverview: Bool = false
     ) {
         self.instruction = instruction
         self.feedback = feedback
         self.manualContinuous = manualContinuous && feedback == .continuous
+        self.listOverview = self.manualContinuous && listOverview
         self.attention = attention
         self.idleSeconds = idleSeconds
         self.stopText = stopText
@@ -45,12 +47,46 @@ package struct Mission: Equatable, Sendable {
 
 /// Compare AX fields without treating a changing age or selection as progress.
 struct AXComparison {
-    let skipClock: Bool
+    private(set) var skipClock: Bool
     private let skipBadges: Bool
+    private var compareLabels = false
 
     init(_ attention: Set<Mission.Attention> = [], continuous: Bool = false) {
         skipClock = attention.isDisjoint(with: [.everyChange, .clock])
         skipBadges = continuous && attention.isDisjoint(with: [.everyChange, .selection])
+    }
+
+    init(for mission: Mission) {
+        self.init(mission.attention, continuous: mission.feedback == .continuous)
+        // Following every list update need not turn each elapsed second into a new row.
+        if mission.listOverview { skipClock = !mission.attention.contains(.clock) }
+        compareLabels = mission.manualContinuous && skipClock
+    }
+
+    /// Some buttons repeat the entire sequence of accessible labels in their name.
+    /// A separate timer is not a measurement of the last word in a title. Require an
+    /// exact copy, so a lone metric or a neighbouring number keeps its meaning.
+    func fields(in rows: [String], at index: Int) -> [Substring] {
+        let line = rows[index]
+        guard compareLabels, line.hasPrefix("Button ") else { return fields(line) }
+        var rest = line.dropFirst("Button ".count)
+        for child in rows[(index + 1)...] {
+            guard child.hasPrefix("StaticText ") || child.hasPrefix("Image "),
+                let space = child.firstIndex(of: " ")
+            else { break }
+            let value = child[child.index(after: space)...]
+            guard !value.isEmpty, rest.hasPrefix(value) else { break }
+            if rest == value {
+                if child.hasPrefix("StaticText "), fields(child).joined() == "StaticText" {
+                    return [line.dropLast(value.count + 1)]
+                }
+                break
+            }
+            rest = rest.dropFirst(value.count)
+            guard rest.first == " " else { break }
+            rest = rest.dropFirst()
+        }
+        return fields(line)
     }
 
     func fields(_ line: String) -> [Substring] {
@@ -88,6 +124,7 @@ package struct WindowSnapshot: Sendable {
     /// WindowServer time for the actual input pixels. A health check never advances it.
     package let displayedAt: TimeInterval?
     package let textOnlyChange: Bool
+    package let deferredOCR: Bool
 
     package let source: String
     package let images: [Data]
@@ -110,7 +147,17 @@ package struct WindowSnapshot: Sendable {
     static func excerpt(_ text: String, source: String, limit: Int) -> String {
         guard text.count > limit else { return text }
         let marker = "\n【中间文字省略】\n"
-        let head = text.prefix(limit / 3)
+        var head = text.prefix(limit / 3)
+        if structured(source), limit > 2 * marker.count {
+            // A list can cross the usual cutoff. Keep complete rows while reserving
+            // at least a third of the budget for the most recent document text.
+            let room = text.prefix((limit - marker.count) * 2 / 3)
+            if let last = room.range(of: "\nRow ", options: .backwards),
+                let end = room[last.upperBound...].firstIndex(of: "\n"), end >= head.endIndex
+            {
+                head = text[...end]
+            }
+        }
         guard structured(source), head.hasPrefix("Row ") || head.contains("\nRow "),
             let end = head.lastIndex(of: "\n"), limit > marker.count * 2
         else { return String(text.suffix(limit)) }
@@ -125,7 +172,7 @@ package struct WindowSnapshot: Sendable {
         _ text: String, at time: TimeInterval, source: String = "AX",
         jpeg: Data? = nil, coverage: String = "", extraImages: [Data] = [], localStatus: String? = nil,
         hasTextEvidence: Bool? = nil, recurringMotion: Bool = false, windowIDs: [UInt32] = [],
-        displayedAt: TimeInterval? = nil, textOnlyChange: Bool = false
+        displayedAt: TimeInterval? = nil, textOnlyChange: Bool = false, deferredOCR: Bool = false
     ) {
         self.text = Self.excerpt(text, source: source, limit: 16_000)
         self.source = source
@@ -139,6 +186,7 @@ package struct WindowSnapshot: Sendable {
         capturedAt = time
         self.displayedAt = displayedAt
         self.textOnlyChange = textOnlyChange
+        self.deferredOCR = deferredOCR
     }
 
     func sameScope(as previous: WindowSnapshot) -> Bool {
@@ -161,12 +209,45 @@ package struct WindowSnapshot: Sendable {
         return sameAXContent(as: previous, filter: filter)
     }
 
+    func hasSameInputs(as previousText: String) -> Bool {
+        func inputs(_ body: String) -> [Substring] {
+            body.split(separator: "\n").filter { $0.hasPrefix("TextField ") }
+        }
+        return inputs(previousText) == inputs(text)
+    }
+
+    /// Only the live reader can attest that a single, stationary AX element accounts for
+    /// the entire pixel delta. A second edit or any unaccounted-for pixels still need analysis.
+    func isPresentationEdit(from previous: WindowSnapshot, for mission: Mission) -> Bool {
+        guard mission.manualContinuous, !mission.tracksVisualDetails,
+            textOnlyChange, hasAXLabels, source == previous.source, coverage == previous.coverage,
+            images.count == 1, previous.images.count == 1, hasTextEvidence, previous.hasTextEvidence,
+            let displayedAt, let prior = previous.displayedAt, displayedAt > prior, windowIDs.count == 1,
+            localStatus == nil, text != previous.text, images != previous.images
+        else { return false }
+        let before = previous.text.components(separatedBy: "\n")
+        let after = text.components(separatedBy: "\n")
+        guard before.count == after.count else { return false }
+        let changes = before.indices.filter { before[$0] != after[$0] }
+        guard changes.count == 1, let i = changes.first else { return false }
+        if mission.listOverview, !mission.requiresExactFormat, !mission.attention.contains(.selection),
+            before[i].hasPrefix("TextField "), after[i].hasPrefix("TextField "),
+            before.contains(where: { $0.hasPrefix("Row ") })
+        {
+            return true
+        }
+        let filter = AXComparison(for: mission)
+        return filter.fields(in: before, at: i) == filter.fields(in: after, at: i)
+    }
+
     private func sameAXContent(as previous: WindowSnapshot, filter: AXComparison) -> Bool {
         if text == previous.text { return true }
         let old = previous.text.components(separatedBy: "\n")
         let new = text.components(separatedBy: "\n")
         guard old.count == new.count else { return false }
-        return zip(old, new).allSatisfy { $0 == $1 || filter.fields($0) == filter.fields($1) }
+        return old.indices.allSatisfy {
+            old[$0] == new[$0] || filter.fields(in: old, at: $0) == filter.fields(in: new, at: $0)
+        }
     }
 
     func canSeparateText(for mission: Mission) -> Bool {
@@ -177,16 +258,16 @@ package struct WindowSnapshot: Sendable {
 
     func canMergeVisualChanges(from previous: WindowSnapshot, for mission: Mission) -> Bool {
         sameScope(as: previous) && canSeparateText(for: mission)
-            && sameAXContent(as: previous, filter: AXComparison(mission.attention, continuous: true))
+            && sameAXContent(as: previous, filter: AXComparison(for: mission))
     }
 
     func comparisonLines(from previousText: String, for mission: Mission) -> (before: [String], after: [String]) {
         let before = previousText.components(separatedBy: "\n")
         let after = text.components(separatedBy: "\n")
         guard mission.feedback == .continuous, hasAXLabels else { return (before, after) }
-        let filter = AXComparison(mission.attention, continuous: true)
+        let filter = AXComparison(for: mission)
         func normalized(_ rows: [String]) -> [String] {
-            rows.map { filter.fields($0).joined() }
+            rows.indices.map { filter.fields(in: rows, at: $0).joined() }
         }
         return (normalized(before), normalized(after))
     }

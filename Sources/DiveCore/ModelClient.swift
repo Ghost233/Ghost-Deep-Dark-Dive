@@ -23,15 +23,18 @@ package struct Inference: Sendable {
     package let reasoningTokens: Int?
     /// nil for unstructured replies. An empty string means there was no separable fact.
     package let sampledFacts: String?
+    package let detailSubjects: [String]
 
     package init(
         text: String, firstToken: TimeInterval?, total: TimeInterval, computeDuration: TimeInterval? = nil,
         reasoningTokens: Int? = nil, original: String? = nil,
-        prefillDuration: TimeInterval? = nil, decodeDuration: TimeInterval? = nil, sampledFacts: String? = nil
+        prefillDuration: TimeInterval? = nil, decodeDuration: TimeInterval? = nil, sampledFacts: String? = nil,
+        detailSubjects: [String] = []
     ) {
         self.text = text
         self.original = original ?? text
         self.sampledFacts = sampledFacts
+        self.detailSubjects = detailSubjects
         self.firstToken = firstToken
         self.total = total
         self.computeDuration = computeDuration
@@ -297,7 +300,7 @@ package struct ModelClient: Sendable {
             }
             try Task.checkCancellation()
             let raw = try stream.finish()
-            let sampled = prompt.format == .sampledReply ? try Prompt.SampledReply.decode(raw) : nil
+            let sampled = try prompt.sample(raw)
             let body =
                 try sampled?.text
                 ?? (observing ? ChatStream.observationText(raw, streaming: false) : prompt.decodeObservation(raw))
@@ -308,7 +311,7 @@ package struct ModelClient: Sendable {
                     computeDuration: stream.computeDuration, reasoningTokens: stream.reasoningTokens,
                     original: raw,
                     prefillDuration: stream.prefillDuration, decodeDuration: stream.decodeDuration,
-                    sampledFacts: sampled?.facts
+                    sampledFacts: sampled?.facts, detailSubjects: sampled?.details ?? []
                 ))
         }
     }

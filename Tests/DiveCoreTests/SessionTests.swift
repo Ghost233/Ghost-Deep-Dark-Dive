@@ -5,7 +5,44 @@ import Testing
 
 @Suite("持续观察")
 struct SessionTests {
-    @Test("连续回顾可对照首份概览和近期反馈，过期的原答不进入记忆")
+    @Test("手选持续输出按取样汇报，模型耗时、重绘次数和规划标记不让整轮过期")
+    func continuousSampleLifetime() throws {
+        for flags: Set<Mission.Attention> in [[], [.stillPresent, .exact], [.currentOnly]] {
+            var session = Session()
+            session.start(
+                Mission("持续报告读数", feedback: .continuous, attention: flags, manualContinuous: true), at: 0)
+            func read(_ i: Int, window: UInt32 = 8) {
+                session.observe(
+                    WindowSnapshot(
+                        "读数 \(i)", at: Double(i) * 180, source: "AX + 画面", jpeg: Data("\(i)".utf8),
+                        hasTextEvidence: true, windowIDs: [window], displayedAt: Double(i) * 180))
+            }
+            read(0)
+            for i in 0..<3 {
+                let index = i * 20
+                let pending = session.next(at: Double(index) * 180)
+                let job = try #require(pending)
+                #expect(job.observation.text == "读数 \(index)")
+                for j in 1...20 { read(index + j) }
+                let time = Double(index + 20) * 180
+                #expect(session.next(at: time) == nil)
+                session.complete(job, reply: "读数 \(index)", at: time)
+                let message = try #require(session.messages.last)
+                #expect(message.text.hasSuffix("读数 \(index)") && message.capturedAt == Double(index) * 180)
+                #expect(message.separateSampleLabel || message.text.hasPrefix("取样回顾"))
+                #expect(session.pendingLatest)
+            }
+            let last = session.next(at: 10800)
+            let job = try #require(last)
+            #expect(job.observation.text == "读数 60")
+            read(61, window: 9)
+            read(62)
+            session.complete(job, reply: "不应跨窗口发布", at: 12000)
+            #expect(session.messages.count == 3 && session.status == .waiting)
+        }
+    }
+
+    @Test("连续回顾可对照首份概览和近期反馈，撤销后迟到的原答不进入记忆")
     func sampledHistory() throws {
         var s = Session()
         s.start(Mission("持续观察", feedback: .continuous, manualContinuous: true), at: 0)
@@ -18,7 +55,9 @@ struct SessionTests {
             let job = try #require(pending)
             if i == 6 {
                 s.observe(frame(7))
+                s.discard(job)
                 s.complete(job, reply: "未核实的任务已完成", at: 7)
+                #expect(s.messages.count == 5)
             } else {
                 s.complete(job, reply: "有效记录第\(i)条", at: Double(i) + 0.1)
             }
@@ -64,6 +103,192 @@ struct SessionTests {
             #expect(current.visualChangeOnly && !current.prompt.input.contains("蓝色"))
             #expect(current.prompt.input.contains("单张图") && !current.prompt.input.contains("没有新变化"))
             #expect(current.prompt.images == [Data([2])])
+        }
+    }
+
+    @Test("模型选定列表概览，首份被拦后下一次变化补概览，成功后只汇报新增")
+    func retryListOverview() throws {
+        let prefs = try JSONDecoder().decode(
+            TaskPlan.Preferences.self,
+            from: Data(
+                #"{"listOverview":true,"delivery":"continuous","interval":0,"idle":0,"attention":["visual"],"stopText":""}"#
+                    .utf8))
+        let plan = TaskPlan(route: .init(apps: ["current"], mode: .observe), preferences: prefs)
+        let mission = plan.mission("逐项汇报在展作品", override: .continuous)
+        var s = Session()
+        s.start(mission, at: 0)
+        for i: UInt8 in 1...5 {
+            let rows = "Row 海浪 在展\nRow 轻舟 在展 \(min(i, 3))\nStaticText 选中作品「远山」已撤展 \(i == 4 ? 3 : i)"
+            s.observe(
+                WindowSnapshot(
+                    rows, at: Double(i), source: "AX + 画面", jpeg: Data([i]), hasTextEvidence: true,
+                    windowIDs: [1], displayedAt: Double(i)))
+            let pending = s.next(at: Double(i))
+            let job = try #require(pending)
+            let prompt = job.observationPrompt(markFindings: true)
+            #expect(job.initial == (i <= 2))
+            let expected = i >= 4 ? [Data([i]), Data([i - 1])] : [Data([i])]
+            #expect(prompt.images == expected)
+            if i <= 2 {
+                #expect(prompt.format == .sampledReply)
+                #expect(prompt.input.contains("海浪") && prompt.input.contains("轻舟 在展 \(i)"))
+                #expect(!prompt.input.contains("远山") && prompt.input.contains(mission.instruction))
+                #expect(job.reviewCandidate("海浪 在展\n轻舟 在展") == nil)
+                #expect(job.reviewCandidate("@check\n海浪 在展\n轻舟 在展\n已全部完成") != nil)
+                #expect(job.retryingOverview == (i == 2))
+                #expect(prompt.input.contains(job.reviewEvidence))
+                let one = try prompt.sample(
+                    #"{"groups":[{"evidence":"在展","ids":[1]}],"details":[],"visual":""}"#)
+                let single = try #require(one)
+                #expect(job.reviewCandidate(single.text) != nil)
+                let both = try prompt.sample(
+                    #"{"groups":[{"evidence":"在展","ids":[1,2]}],"details":[],"visual":""}"#)
+                let multiple = try #require(both)
+                #expect(job.reviewCandidate(multiple.text) == nil)
+                #expect(job.reviewEvidence.contains("海浪") && job.reviewEvidence.contains("轻舟"))
+                #expect(!job.reviewEvidence.contains("远山"))
+                let baseline = DecisionInput(
+                    task: mission.instruction, evidence: job.reviewEvidence, answer: "海浪和轻舟在展",
+                    checksOverview: job.checksOverview)
+                for layer: DecisionLayer in [.screen, .review] {
+                    let request = try baseline.prompt(layer: layer, structured: true)
+                    #expect(request.system.contains("无须证明新变化"))
+                    #expect(!request.system.contains("满足通知条件"))
+                }
+            } else if i == 4 {
+                #expect(job.visualChangeOnly && job.reported == "两件在展")
+                #expect(prompt.input.contains("两件在展") && !job.reviewEvidence.contains("两件在展"))
+                #expect(prompt.input.contains("第二张") && !prompt.input.contains("identifier"))
+                let shared = DecisionInput.SharedImages(job: job, source: try Endpoint())
+                #expect(shared?.images == expected)
+                #expect(job.reviewCandidate("@silent") == nil)
+                #expect(job.reviewCandidate("轻舟仍在展，已展示 8 分钟") != nil)
+                let check = DecisionInput(
+                    task: mission.instruction, evidence: job.evidence, answer: "轻舟仍在展，已展示 8 分钟",
+                    reported: job.reported, visual: shared)
+                for layer: DecisionLayer in [.screen, .review] {
+                    let request = try check.prompt(layer: layer, structured: true)
+                    #expect(request.images == expected && request.system.contains("走时"))
+                }
+            } else if i == 5 {
+                #expect(!job.visualChangeOnly && prompt.input.contains("远山"))
+                #expect(prompt.system.contains("可对照的列表行没有变化"))
+                #expect(job.reviewCandidate("轻舟刚刚变为在展") != nil)
+                let raw = #"{"facts":["轻舟布展 0/3 项已完成"],"assessment":"刚从准备阶段转为布展"}"#
+                let parsed = try prompt.sample(raw)
+                let readings = try #require(parsed)
+                #expect(readings.facts == "轻舟布展 0/3 项已完成")
+                #expect(job.reviewCandidate(readings.text)?.contains("准备阶段") == true)
+                #expect(job.reviewCandidate(readings.facts) != nil)
+            } else {
+                #expect(!job.evidence.contains("海浪") && prompt.input.contains("已汇报"))
+                #expect(job.evidence.contains("列表行") && job.evidence.contains("轻舟 在展 3"))
+                #expect(!prompt.input.contains("远山") && prompt.input.contains("轻舟 在展 2"))
+                #expect(job.reviewCandidate("轻舟 在展 3") == nil)
+            }
+            s.complete(job, reply: i == 1 ? nil : "两件在展", at: Double(i) + 0.2)
+            #expect(s.next(at: Double(i) + 0.3) == nil)
+        }
+        s.observe(WindowSnapshot("新范围", at: 6, jpeg: Data([6]), windowIDs: [2], displayedAt: 6))
+        let next = s.next(at: 6)
+        #expect(next?.prompt.images == [Data([6])])
+    }
+
+    @Test("行名中带有操作入口时，同时保留控件角色，不把无关按钮送进列表对照")
+    func actionInRow() throws {
+        let task = Mission("有新展品到场时告诉我", feedback: .continuous, manualContinuous: true, listOverview: true)
+        var s = Session()
+        s.start(task, at: 0)
+        func frame(_ rows: String, _ n: UInt8) -> WindowSnapshot {
+            WindowSnapshot(
+                rows, at: Double(n), source: "AX + 画面", jpeg: Data([n]),
+                hasTextEvidence: true, windowIDs: [5], displayedAt: Double(n))
+        }
+        s.observe(frame("Row 东厅\nRow 西厅", 1))
+        let first = s.next(at: 1)
+        s.complete(try #require(first), reply: "东厅和西厅", at: 1)
+        s.observe(frame("Row 东厅 新增展品\nButton 新增展品\nRow 西厅\nButton 打印目录", 2))
+        let next = s.next(at: 2)
+        let job = try #require(next)
+        #expect(job.prompt.input.contains("Button 新增展品") && !job.prompt.input.contains("打印目录"))
+        let input = DecisionInput(
+            task: task.instruction, evidence: job.reviewEvidence, answer: "东厅新增了展品",
+            reported: job.reported)
+        for layer: DecisionLayer in [.screen, .review] {
+            let check = try input.prompt(layer: layer, structured: true)
+            #expect(check.system.contains("控件名称"))
+        }
+    }
+
+    @Test("详情只使用同一窗口最新取样，不会在暂停或切换窗口后沿用")
+    func overviewDetails() throws {
+        var s = Session()
+        let mission = Mission("看看各展台", feedback: .continuous, manualContinuous: true, listOverview: true)
+        s.start(mission, at: 0)
+        func image(_ i: UInt8, id: UInt32 = 1) -> WindowSnapshot {
+            WindowSnapshot(
+                "Row A 开放\nRow B 开放\nStaticText 票数 \(i)", at: Double(i), source: "AX + 画面",
+                jpeg: Data([i]), hasTextEvidence: true, windowIDs: [id], displayedAt: Double(i))
+        }
+        s.observe(image(1))
+        let pending = s.next(at: 1)
+        let first = try #require(pending)
+        s.observe(image(2))
+        s.observe(image(3))
+        s.complete(first, reply: "A 开放\nB 开放", at: 5, detailSubjects: ["A 开放"])
+        var updated = s
+        updated.observe(
+            WindowSnapshot(
+                "Row A 开放\nRow B 关闭", at: 4, source: "AX + 画面",
+                jpeg: Data([4]), hasTextEvidence: true, windowIDs: [1], displayedAt: 4))
+        let update = updated.next(at: 5)
+        #expect(update?.inspectingDetails == false && update?.prompt.input.contains("B 关闭") == true)
+        var other = s
+        other.observe(image(4, id: 2))
+        let changed = other.next(at: 5)
+        #expect(changed?.inspectingDetails == false && changed?.prompt.images == [Data([4])])
+        var paused = s
+        paused.pause()
+        let cancelled = paused.next(at: 5)
+        #expect(cancelled == nil)
+        let next = s.next(at: 5)
+        let detail = try #require(next)
+        #expect(detail.reported == "A 开放")
+        #expect(detail.proposal("@check\nA 开放") == nil)
+        #expect(detail.reviewCandidate("@check\nA 开放，还有 3 张票") != nil)
+        #expect(detail.inspectingDetails && detail.prompt.images == [Data([3])])
+        var offline = s
+        offline.fail(detail, reason: "服务断开", at: 6)
+        #expect(offline.next(at: 8) == nil)
+        let retry = offline.next(at: 12)
+        #expect(retry?.inspectingDetails == true && retry?.prompt.images == [Data([3])])
+        s.complete(detail, reply: "@silent", at: 8)
+        let finished = s.next(at: 10)
+        #expect(finished == nil)
+    }
+
+    @Test("逐项跟进每次变化也保留已发记录，单独关注时间才把走时当作行变化", arguments: [false, true])
+    func listClockMemory(trackClock: Bool) throws {
+        var session = Session()
+        let mission = Mission(
+            "逐项汇报每次变化", feedback: .continuous,
+            attention: trackClock ? [.everyChange, .clock] : [.everyChange, .stillPresent],
+            manualContinuous: true, listOverview: true)
+        session.start(mission, at: 0)
+        for i: UInt8 in 1...2 {
+            session.observe(
+                WindowSnapshot(
+                    "Row 音乐厅 排练 \(i)分钟", at: Double(i), source: "AX + 画面",
+                    jpeg: Data([i]), hasTextEvidence: true, windowIDs: [1], displayedAt: Double(i)))
+            let pending = session.next(at: Double(i))
+            let job = try #require(pending)
+            if i == 2 {
+                #expect(job.reported == "音乐厅正在排练")
+                #expect(job.visualChangeOnly == !trackClock)
+                #expect(job.prompt.images.count == (trackClock ? 1 : 2))
+                #expect(job.prompt.input.contains("2分钟") == trackClock)
+            }
+            session.complete(job, reply: "音乐厅正在排练", at: Double(i) + 0.1)
         }
     }
 

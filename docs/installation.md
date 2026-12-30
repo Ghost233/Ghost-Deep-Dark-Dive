@@ -10,7 +10,7 @@
 
 ## 下载安装包
 
-1. 打开 [v0.1.4 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.4)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.4-macos-arm64.dmg](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.4/Deep-Dark-Dive-v0.1.4-macos-arm64.dmg) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.4/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
+1. 打开 [v0.1.5 预览版](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.5)，在 **Assets** 下载 [Deep-Dark-Dive-v0.1.5-macos-arm64.dmg](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.5/Deep-Dark-Dive-v0.1.5-macos-arm64.dmg) 和 [SHA256SUMS.txt](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/download/v0.1.5/SHA256SUMS.txt)。GitHub 自动列出的 Source code 是源码。
 2. 安装包和校验文件均由 GitHub Actions 生成。把两个文件放在同一目录。假设文件在「下载」目录，在终端执行以下命令。
 
    ```bash
@@ -83,6 +83,8 @@
 
 ## 更新与卸载
 
-更新时先从菜单栏退出，核验新包后替换原位置的应用。设置保存在本机，逐轮回看只在本次进程内保留。实验性操作开关每次重开都关闭。
+更新时先从菜单栏退出旧版，核验新包后替换「应用程序」中的 `Deep Dark Dive.app`。推出 DMG，从「应用程序」打开新版，在「设置 → 读取与权限」点「重新检查」。预览版使用临时签名，更新后 macOS 可能要求重新授权。
+
+设置保存在本机，逐轮回看只在本次进程内保留。实验性操作开关每次重开都关闭。
 
 卸载时退出应用，移除「应用程序」中的 `Deep Dark Dive.app`，按需在「隐私与安全性」撤销已授予的权限。移除应用不会清理独立模型服务的日志与缓存。

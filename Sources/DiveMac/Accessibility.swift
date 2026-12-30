@@ -19,11 +19,13 @@ struct AXReading {
 
     /// Starting window capture can replace the macOS title-bar controls with a sharing menu.
     /// Require both the native control geometry and an otherwise identical AX reading.
-    func onlyAddedTitleMenu(_ region: CGRect?, from old: AXReading?) -> Bool {
-        guard let region, let menu = titleMenu, let old, old.titleMenu == nil,
-            !partial, !old.partial, !secure, menu.contains(region), old.lines == lines
+    func onlyAddedTitleMenu(_ region: CGRect?, from old: AXReading?, sampleSize: CGSize = .zero) -> Bool {
+        guard let region, !region.isEmpty, let menu = titleMenu, let old, old.titleMenu == nil,
+            !partial, !old.partial, !secure, !old.secure, old.title == title, old.lines == lines
         else { return false }
-        return true
+        // The bounds include the outer half of every edge pixel. Require every
+        // changed sample's centre to lie inside the system control.
+        return menu.insetBy(dx: -sampleSize.width / 2, dy: -sampleSize.height / 2).contains(region)
     }
 
     /// A fixed label must cover the entire changed area in *both* observations.
@@ -45,7 +47,10 @@ struct AXReading {
         {
             return 0
         }
-        let line = String(role.dropFirst(2)) + " " + text
+        // A newline inside an AX value is not the start of another accessibility element.
+        let value = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .joined(separator: role == kAXRowRole ? " " : "\n ")
+        let line = String(role.dropFirst(2)) + " " + value
         lines.append(line)
         if role == kAXRowRole || row != nil { rowLines.append(line) }
         return line.count
@@ -159,6 +164,7 @@ final class AccessibilityReader {
         guard let index = target.match(details) else { throw CaptureProblem.ambiguous }
         let window = windows[index]
         try bind(window, pid: target.pid)
+        let titleElement = locateText ? read(window, kAXTitleUIElementAttribute) : nil
         let end = ProcessInfo.processInfo.systemUptime + (forControl ? 1.0 : 0.45)
         var result = AXReading()
         result.title = details[index].title
@@ -282,7 +288,7 @@ final class AccessibilityReader {
             guard !offscreen, !parts.isEmpty else { continue }
             if locateText, role == kAXMenuButtonRole,
                 let parent = read(element, kAXParentAttribute), CFEqual(parent, window),
-                let title = read(window, kAXTitleUIElementAttribute), CFGetTypeID(title) == AXUIElementGetTypeID()
+                let title = titleElement, CFGetTypeID(title) == AXUIElementGetTypeID()
             {
                 let menu = metadata(element).bounds
                 let label = metadata(title as! AXUIElement).bounds
@@ -297,14 +303,22 @@ final class AccessibilityReader {
                     continue
                 }
             }
-            if role == kAXStaticTextRole, !frame.isEmpty {
+            var writable = DarwinBoolean(false)
+            let input =
+                row == nil && !frame.isEmpty && role == kAXTextFieldRole
+                && AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success
+                && writable.boolValue
+            if !frame.isEmpty, role == kAXStaticTextRole || input {
                 let bounds = CGRect(
                     x: (frame.minX - target.bounds.minX) / target.bounds.width,
                     y: (frame.minY - target.bounds.minY) / target.bounds.height,
                     width: frame.width / target.bounds.width, height: frame.height / target.bounds.height)
                 result.labels.append(ScreenLine(text: parts.joined(), bounds: bounds))
             }
-            if isBody { result.bodyCount += parts.joined().count }
+            // An AppKit title alone says nothing about the content of a custom drawing view.
+            if isBody, titleElement.map({ CFEqual($0, element) }) != true {
+                result.bodyCount += parts.joined().count
+            }
             if data[5] as? Bool == false { parts.append("不可用") }
             if data[6] as? Bool == true { parts.append("已选中") }
             length += result.append(role: role, text: parts.joined(separator: " · "), row: row)

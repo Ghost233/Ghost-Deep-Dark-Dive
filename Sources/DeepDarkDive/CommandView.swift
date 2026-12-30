@@ -183,8 +183,8 @@ struct CommandView: View {
                 DiveMark(size: 22)
                 Text("Deep Dark Dive").font(.system(size: 15, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 4)
-            }.overlay(PanelHandle()).help("拖动标题栏移动窗口")
-            StatusIndicator(desk: desk)
+                StatusIndicator(desk: desk)
+            }.overlay(PanelHandle()).help("拖动标题栏移动窗口，拖动边缘或四角调整大小")
             Button(action: desk.showLive) { Label("实时", systemImage: "rectangle.inset.filled") }
                 .buttonStyle(.borderless).fixedSize().help("切换到半透明实时浮窗")
                 .accessibilityLabel("切换到实时浮窗")

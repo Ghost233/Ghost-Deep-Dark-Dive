@@ -612,6 +612,55 @@ extension NetworkTests {
 }
 
 extension NetworkTests {
+    @Test("列表首答按本次取样的行号还原事实，未选的详情和后来的重排不能混入")
+    func indexedOverview() async throws {
+        let board = "Row 东厅 开放 27 人\nRow 西厅 施工\nRow 南厅 开放 38 人\nStaticText 西厅 昨日 100%"
+        var session = Session()
+        session.start(
+            Mission("列出开放展厅和人数", feedback: .continuous, manualContinuous: true, listOverview: true),
+            at: 0)
+        session.observe(
+            WindowSnapshot(
+                board, at: 1, source: "AX + 画面", jpeg: Data([1]),
+                hasTextEvidence: true, windowIDs: [4], displayedAt: 1))
+        let first = session.next(at: 1)
+        let job = try #require(first)
+        let prompt = job.observationPrompt(markFindings: true)
+        #expect(prompt.input.contains("[3] Row 南厅") && !prompt.input.contains("昨日"))
+        let payload = try prompt.body(model: "test", constrainDecision: true)
+        let body = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        let messages = try #require(body["messages"] as? [[String: Any]])
+        let parts = try #require(messages.last?["content"] as? [[String: Any]])
+        #expect(parts.first?["type"] as? String == "image_url")
+        #expect(parts.last?["text"] as? String == prompt.input)
+        #expect(prompt.system.contains("criterion"))
+        session.observe(
+            WindowSnapshot(
+                "Row 南厅 关闭\nRow 东厅 关闭", at: 2, source: "AX + 画面",
+                jpeg: Data([2]), hasTextEvidence: true, windowIDs: [4], displayedAt: 2))
+        let raw = #"{"criterion":"列出开放展厅","groups":[{"evidence":"开放","ids":[3,1,3]}],"details":[],"visual":""}"#
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let client = try await server.start(reply: eventStream(raw))
+        let answer = try await client.run(prompt)
+        #expect(answer.original == raw && server.requests == 1)
+        #expect(answer.text == "东厅 开放 27 人\n南厅 开放 38 人")
+        #expect(job.reviewCandidate(answer.text) == nil)
+        #expect(throws: ModelError.self) {
+            try prompt.sample(#"{"groups":[{"evidence":"开放","ids":[2]}],"details":[],"visual":""}"#)
+        }
+        #expect(throws: ModelError.self) {
+            try prompt.sample(#"{"groups":[{"evidence":"施工","ids":[0]}],"details":[],"visual":""}"#)
+        }
+        let mixed = try prompt.sample(
+            #"{"groups":[{"evidence":"开放","ids":[1,2,3]},{"evidence":"38 人","ids":[3]}],"details":[2,3,3],"visual":"西厅已经完成"}"#
+        )
+        #expect(mixed?.text == answer.text && mixed?.details == ["南厅 开放 38 人"])
+        let archive = try prompt.sample(
+            #"{"groups":[{"evidence":"开放","ids":[1,3]}],"details":[2,99],"visual":"西厅已经完成"}"#)
+        #expect(archive?.text == answer.text && archive?.details == [])
+    }
+
     @Test("列表与正文交给主脑读，既不本机拼接命中行，也不因回答形状追加请求")
     func readMeaning() async throws {
         let rows = ["Row 东区 开放中 37 人", "Row 西区 关闭 0 人 · 已选中", "Row 南区 营业中 68 人"]

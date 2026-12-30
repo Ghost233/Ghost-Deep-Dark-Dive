@@ -60,7 +60,8 @@ package struct TaskPlan: Sendable {
         return Mission(
             instruction, feedback: override ?? delivery, attention: preferences.attention,
             idleSeconds: (1...3600).contains(preferences.idle) ? preferences.idle : nil,
-            stopText: explicit ? marker : "", manualContinuous: override == .continuous && !controls)
+            stopText: explicit ? marker : "", manualContinuous: override == .continuous && !controls,
+            listOverview: preferences.listOverview)
     }
 
     static func schema(_ applications: [String]?, manual: Bool = false) -> [String: Any] {
@@ -151,9 +152,10 @@ package struct TaskPlan: Sendable {
         static func prompt(_ instruction: String) -> Prompt {
             Prompt(
                 system: """
-                    用户已选持续只读观察。只输出 JSON。listOverview 表示优先概览一组列表项，idle 是用户规定的停滞提醒秒数，未指定填 0。
+                    用户已选持续只读观察。只输出 JSON。要求概览、逐项汇报一组对象时 listOverview 为 true，只问单个对象或只读正文时为 false。idle 是用户规定的停滞提醒秒数，未指定填 0。
                     requirements 默认 []。仅填写明确要求的额外限制。每项先在 quote 逐字引用用户施加该限制的原句，再用 kind 标记含义。不从禁止事项、例子或观察对象推断额外限制。
-                    按取样时刻客观汇报、关注有意义的变化、要求以可见事实为准、不可猜测，均属于默认行为，无需任何限制。
+                    按取样时刻客观汇报、关注有意义的变化、要求以可见事实为准、不可猜测，均属于默认行为，无需任何限制。关注正在进行的对象或不把历史当作现状，不代表禁止带时间的取样回顾。只要求简洁不算严格格式。
+                    要求依据画面和文字观察不等于专门关注颜色、形状、位置等图形细节。要求逐项汇报有意义的变化不等于要求逐帧汇报。用户明确要求跟踪计时或时长变化时必须单独标记 clock，即使已经标记 everyChange。
                     currentOnly 明确拒绝带时间的取样回顾。stillPresent 仅持续存在的事件才提醒。everyChange 明确要求每一次变化都不可合并。clock 计时。selection 选中或已读。visual 图形细节。exact 严格指定输出格式。numberOnly 只能输出数字。calculation 要求计算。estimate 要求估算。idleOnly 只在停滞时提醒。
                     """, input: instruction, format: .taskPlan(nil, manual: true))
         }

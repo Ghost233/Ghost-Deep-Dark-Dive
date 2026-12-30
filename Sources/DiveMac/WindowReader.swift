@@ -52,6 +52,7 @@ package actor WindowReader: SampleSource {
     private var live: LiveFrames?
     private var liveSize: CGSize = .zero
     private var lastFrame: TimeInterval?
+    private var imageTime: TimeInterval?
     private var cachedStructure: AXReading?
     private var textOnlyChange = false
     private var difference = FrameFilter()
@@ -81,6 +82,7 @@ package actor WindowReader: SampleSource {
         live?.stop()
         live = nil
         lastFrame = nil
+        imageTime = nil
         cachedStructure = nil
         textOnlyChange = false
         filter = nil
@@ -224,10 +226,10 @@ package actor WindowReader: SampleSource {
     private func observe(_ window: Target, start: TimeInterval) async throws -> Sample {
         let camera = try await open(window)
         let frame = try camera.current()
-        let image = try frame.image()
-        var changed = try lastFrame != frame.displayedAt && difference.changed(image)
+        let image = lastFrame != frame.displayedAt || cachedImage == nil ? try frame.image() : nil
+        var changed = try image.map { try difference.changed($0) } ?? false
         var reading = cachedStructure ?? AXReading()
-        if changed || cachedImage == nil {
+        if let image, changed || cachedImage == nil {
             // AX may already describe the next redraw. Never pair a new AX value with unchanged old pixels.
             async let encoded = options.encode(image)
             do {
@@ -240,23 +242,37 @@ package actor WindowReader: SampleSource {
                 clearFrame()
                 throw CaptureProblem.protectedField
             }
-            if reading.onlyAddedTitleMenu(difference.changedBounds, from: cachedStructure) {
+            if reading.onlyAddedTitleMenu(
+                difference.changedBounds, from: cachedStructure, sampleSize: difference.sampleSize)
+            {
                 changed = false
                 cachedStructure = reading
             } else {
                 textOnlyChange =
                     mode == .automatic && reading.explains(difference.changedBounds, from: cachedStructure)
-                cachedStructure = reading
                 cachedOCR = ""
                 // When the image already has structured text, a partial AX tree is no reason to run
                 // full-window recognition on the critical path. The original image remains available.
-                if mode == .automatic, !reading.hasBody, await VisionReader.recognizerReady() {
+                if mode == .automatic, !reading.hasBody {
+                    let ready = await VisionReader.recognizerReady()
                     cachedOCR = supplementalOCR.text(
-                        at: start, changes: difference.changedAreas, motion: difference.movingAreas
+                        at: start, changes: cachedStructure?.hasBody == false ? difference.changedAreas : nil,
+                        motion: difference.movingAreas, ready: ready
                     ) { try VisionReader.lines(image) }
+                } else {
+                    supplementalOCR = SupplementalOCR()
                 }
+                cachedStructure = reading
                 cachedImage = try await encoded
+                imageTime = frame.displayedAt
             }
+        }
+        var deferredOCR = false
+        if !changed, let cachedImage, mode == .automatic, !reading.hasBody,
+            supplementalOCR.due(at: start), await VisionReader.recognizerReady()
+        {
+            cachedOCR = supplementalOCR.text(at: start, changes: []) { try VisionReader.lines(in: cachedImage) }
+            deferredOCR = !cachedOCR.isEmpty
         }
         lastFrame = frame.displayedAt
         var notes = [String]()
@@ -269,7 +285,9 @@ package actor WindowReader: SampleSource {
         }
         if reading.partial { notes.append("AX 仅读取部分内容") }
         if reading.clippedRows { notes.append("未计入被裁切的列表行") }
-        let body = listOverview ? reading.overview ?? reading.text : reading.text
+        // A prewarmed stream starts before the plan exists. Keep the same evidence on either
+        // path and let the current analysis choose the list or the adjacent details.
+        let body = reading.text
         var parts = [String]()
         var source = [String]()
         if !body.isEmpty && Permissions.permitsAX(target) {
@@ -288,7 +306,7 @@ package actor WindowReader: SampleSource {
             parts.joined(separator: "\n"), at: start, source: source.joined(separator: " + "),
             jpeg: cachedImage, coverage: notes.joined(separator: " · "), hasTextEvidence: !parts.isEmpty,
             recurringMotion: changed && difference.recurringMotion, windowIDs: [target.id],
-            displayedAt: frame.displayedAt, textOnlyChange: textOnlyChange)
+            displayedAt: imageTime, textOnlyChange: textOnlyChange, deferredOCR: deferredOCR)
         return Sample(
             observation: snapshot, window: window.label, readTime: ProcessInfo.processInfo.systemUptime - start,
             nodes: reading.lines.count, visualChanged: changed)

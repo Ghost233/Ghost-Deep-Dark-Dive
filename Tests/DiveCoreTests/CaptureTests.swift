@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Testing
 
+@testable import DiveCore
 @testable import DiveMac
 
 @Suite("窗口隔离与采集")
@@ -17,6 +18,13 @@ struct CaptureTests {
         #expect(after.onlyAddedTitleMenu(bounds, from: before))
         #expect(!after.onlyAddedTitleMenu(bounds.offsetBy(dx: 0.2, dy: 0), from: before))
         #expect(!after.onlyAddedTitleMenu(bounds, from: after))
+        let pixel = CGSize(width: 1.0 / 479, height: 1.0 / 360)
+        let edge = bounds.offsetBy(dx: pixel.width / 4, dy: 0)
+        #expect(after.onlyAddedTitleMenu(edge, from: before, sampleSize: pixel))
+        #expect(!after.onlyAddedTitleMenu(edge.offsetBy(dx: pixel.width, dy: 0), from: before, sampleSize: pixel))
+        after.title = "标题有更新"
+        #expect(!after.onlyAddedTitleMenu(edge, from: before, sampleSize: pixel))
+        after.title = before.title
         after.lines.append("StaticText 新内容")
         #expect(!after.onlyAddedTitleMenu(bounds, from: before))
     }
@@ -70,6 +78,15 @@ struct CaptureTests {
         reading.append(role: "AXRow", text: "甲", row: nil)
         reading.append(role: "AXRow", text: "乙", row: nil)
         #expect(reading.overview == "Row 甲\nRow 乙")
+        var session = Session()
+        session.start(Mission("列出展品", feedback: .continuous, manualContinuous: true, listOverview: true), at: 0)
+        reading.append(role: "AXRow", text: "丙\n已入场", row: nil)
+        session.observe(
+            WindowSnapshot(
+                reading.text, at: 1, source: "AX + 画面", jpeg: Data([1]),
+                hasTextEvidence: true, windowIDs: [1], displayedAt: 1))
+        let job = session.next(at: 1)
+        #expect(job?.prompt.overviewRows == ["甲", "乙", "丙 已入场"])
     }
 
     @Test("AX 有正文但读取不全时只在自动模式补识别，不重复发送已有文字或孤立数字")
@@ -103,13 +120,20 @@ struct CaptureTests {
                 return [north, at < 1 ? south : updated]
             }
         }
-        #expect(read(0, nil).contains("12 米"))
+        let cold = reader.text(at: 0, changes: nil, ready: false) {
+            calls += 1
+            return [south]
+        }
+        #expect(cold.isEmpty && calls == 0 && reader.due(at: 0))
+        #expect(read(0, []).contains("12 米"))
         for tick in 1...8 {
             #expect(read(Double(tick) / 4, [south.bounds]).contains("北区"))
         }
         #expect(!read(2.2, [south.bounds]).contains("12 米"))
         #expect(calls == 1)
-        #expect(read(3, [south.bounds]).contains("18 米"))
+        #expect(!reader.due(at: 2.9) && reader.due(at: 3))
+        #expect(read(3, []).contains("18 米"))
+        #expect(!reader.due(at: 10))
         #expect(read(4, []).contains("18 米"))
         #expect(read(10, []).contains("18 米"))
         #expect(calls == 2)
@@ -133,11 +157,13 @@ struct CaptureTests {
         _ = sample(0, nil, [])
         for second in 1...8 {
             #expect(sample(Double(second), [blink.bounds], [blink.bounds]) == title.text)
+            #expect(!reader.due(at: Double(second) + 0.35))
         }
         #expect(calls == 1)
         let result = sample(9, [blink.bounds, update.bounds], [blink.bounds])
         #expect(result.contains(title.text) && result.contains(update.text) && !result.contains(blink.text))
         #expect(calls == 2)
+        #expect(reader.due(at: 12))
         #expect(sample(12, [], []).contains(blink.text))
         #expect(calls == 3)
     }

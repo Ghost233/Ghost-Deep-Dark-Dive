@@ -2,7 +2,7 @@
 
 一个在 Mac 菜单栏里运行的桌面观察助手。选一个窗口、一个应用或整个桌面，写下想关注的事。你可以去做别的事，有新情况时看一眼浮窗。
 
-**[下载 v0.1.4 预览版 DMG](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.4)**　·　[安装与首次启动](docs/installation.md)　·　[使用指南](docs/guide.md)　·　[从源码构建](docs/development.md)
+**[下载 v0.1.5 预览版 DMG](https://github.com/Ghost233/Ghost-Deep-Dark-Dive/releases/tag/v0.1.5)**　·　[安装与首次启动](docs/installation.md)　·　[使用指南](docs/guide.md)　·　[从源码构建](docs/development.md)
 
 > **试用前请确认**　预览包适用于 Apple 芯片和 macOS 14 或更高版本。应用不含模型，需要你在本机启动 OpenAI 兼容服务。安装包使用临时签名，未经 Apple 公证，macOS 可能阻止打开。请先阅读[校验与安全提示](docs/installation.md#下载安装包)。
 

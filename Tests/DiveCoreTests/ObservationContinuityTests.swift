@@ -29,6 +29,288 @@ struct ObservationContinuityTests {
         func stop() {}
     }
 
+    @Test("静止画面先发概览再核对详情，详情被拒后不重试也不抹掉已发事实")
+    @MainActor func earlyOverview() async throws {
+        struct Board: SampleSource {
+            func sample() async throws -> Sample {
+                let now = ProcessInfo.processInfo.systemUptime
+                let frame = WindowSnapshot(
+                    "Row 东门 开放\nRow 南门 开放\nStaticText 出口维修", at: now, source: "AX + 画面",
+                    jpeg: Data([4]), hasTextEvidence: true, windowIDs: [8], displayedAt: now)
+                return Sample(observation: frame, window: "展厅", readTime: 0)
+            }
+            func stop() async {}
+        }
+        let monitor = Monitor()
+        defer { monitor.stop() }
+        let baseline = "东门 开放\n南门 开放"
+        let task = Mission("逐项汇报开放区域", feedback: .continuous, manualContinuous: true, listOverview: true)
+        monitor.start(
+            task, source: Board(), scriptEnabled: true, imageSource: try Endpoint(),
+            screen: { input in
+                #expect(input.answer == "出口维修已完成")
+                let request = try input.prompt(layer: .screen, structured: true)
+                #expect(request.system.contains("补充概览") && request.input.contains("东门 开放"))
+                #expect(input.state["reported"] == "东门 开放")
+                #expect(!request.system.contains("补充旧细节"))
+                return .escalate
+            },
+            review: { input in
+                let request = try input.prompt(layer: .review, structured: true)
+                #expect(request.system.contains("补充概览") && !request.system.contains("遗漏或缺证"))
+                return .insufficient
+            },
+            infer: { job, _ in
+                if job.initial {
+                    return Inference(text: baseline, firstToken: 0, total: 0, detailSubjects: ["东门 开放"])
+                }
+                #expect(job.inspectingDetails && job.recent == [baseline])
+                let notice = await monitor.lastNotice
+                #expect(notice?.body == baseline)
+                return Inference(text: "@check\n出口维修已完成", firstToken: 1, total: 1)
+            })
+        try await waitForMonitor { monitor.turns.count == 2 }
+        #expect(monitor.turns.map(\.outcome) == [.published, .blocked])
+        #expect(monitor.turns.first?.script == "通过" && monitor.turns.first?.screen == nil)
+        #expect(monitor.turns.last?.review == .insufficient)
+        #expect(monitor.active && monitor.session.messages.map(\.text) == [baseline])
+        #expect(monitor.waitingDetail == nil && monitor.lastNotice?.body == baseline)
+        var copy = monitor.session
+        let extra = copy.next(at: ProcessInfo.processInfo.systemUptime + 120)
+        #expect(extra == nil)
+    }
+
+    @Test("同一窗口持续可见的原行跨轮去重，消失又出现仍可发布")
+    func visibleRowsWithPictures() throws {
+        let mission = Mission(
+            "看各展厅进度", feedback: .continuous, attention: [.everyChange],
+            manualContinuous: true, listOverview: true)
+        var session = Session()
+        session.start(mission, at: 0)
+        func frame(_ index: UInt8, id: UInt32 = 1, include: Bool = true) -> WindowSnapshot {
+            let stable = include ? "Row 展厅甲 12 人 \(index)分钟\n" : ""
+            return WindowSnapshot(
+                stable + "Row 展厅乙 \(index) 人", at: Double(index),
+                source: "AX + 画面", jpeg: Data([index]), hasTextEvidence: true, windowIDs: [id],
+                displayedAt: Double(index))
+        }
+        var ambiguous = session
+        ambiguous.observe(
+            WindowSnapshot(
+                "Row 展厅甲 12 人 1分钟\nRow 展厅甲 12 人 2分钟", at: 1,
+                source: "AX + 画面", jpeg: Data([1]), hasTextEvidence: true, windowIDs: [1], displayedAt: 1))
+        let duplicate = ambiguous.next(at: 1)
+        #expect(try #require(duplicate).listFacts(in: "展厅甲 12 人 1分钟") == nil)
+        session.observe(frame(1))
+        let first = session.next(at: 1)
+        session.complete(try #require(first), reply: "展厅甲 12 人 1分钟\n展厅乙 1 人", at: 1.1)
+        for n: UInt8 in 2...6 {
+            session.observe(frame(n))
+            let next = session.next(at: Double(n))
+            session.complete(try #require(next), reply: "展厅乙 \(n) 人", at: Double(n) + 0.1)
+        }
+        session.observe(frame(7))
+        let changed = session.next(at: 7)
+        let job = try #require(changed)
+        #expect(job.repeatsFeedback("展厅甲 12 人 7分钟"))
+        #expect(!job.repeatsFeedback("展厅乙 7 人"))
+        #expect(!job.repeatsFeedback("展厅甲 12 人 7分钟\n出现新提示"))
+        #expect(job.newFacts(in: "展厅甲 12 人 7分钟\n展厅乙 7 人") == "展厅乙 7 人")
+        #expect(job.newFacts(in: "展厅甲 12 人 7分钟\n出现新提示") == nil)
+        session.complete(job, reply: "展厅甲 12 人 7分钟", at: 8)
+        #expect(session.messages.count == 6)
+        var switched = session
+        switched.observe(frame(8, id: 2))
+        let another = switched.next(at: 8)
+        #expect(another?.repeatsFeedback("展厅甲 12 人 8分钟") == false)
+        session.observe(frame(8, include: false))
+        session.observe(frame(9))
+        let returned = session.next(at: 9)
+        #expect(returned?.repeatsFeedback("展厅甲 12 人 9分钟") == false)
+    }
+
+    @Test("只有框内文字变化可验证时合并走时或编辑，最后一次正文变化仍能立即处理")
+    func presentationDuringRead() throws {
+        func snapshot(_ index: UInt8, _ text: String, proved: Bool = true) -> WindowSnapshot {
+            WindowSnapshot(
+                "Row 东厅 布置中\nRow 西厅 开放\n" + text, at: Double(index),
+                source: "AX + 画面", jpeg: Data([index]), hasTextEvidence: true, windowIDs: [9],
+                displayedAt: Double(index), textOnlyChange: proved)
+        }
+        let mission = Mission(
+            "看各展厅的布置情况", feedback: .continuous, attention: [.everyChange],
+            manualContinuous: true, listOverview: true)
+        var s = Session()
+        s.start(mission, at: 0)
+        s.observe(snapshot(1, "StaticText 10秒\nTextField 草稿"))
+        let initial = s.next(at: 1)
+        let first = try #require(initial)
+        s.observe(snapshot(2, "StaticText 11秒\nTextField 草稿"))
+        s.observe(snapshot(3, "StaticText 11秒\nTextField 备注"))
+        #expect(!s.hasNewerObservation && s.revision == first.revision)
+        s.complete(first, reply: "东厅 布置中", at: 4)
+        var check = s
+        let unnecessary = check.next(at: 5)
+        #expect(unnecessary == nil)
+        s.observe(snapshot(6, "StaticText 12秒\nTextField 备注", proved: false))
+        let change = s.next(at: 6)
+        let mixed = try #require(change)
+        #expect(mixed.prompt.images.first == Data([6]))
+        #expect(mixed.previousText.contains("TextField 备注"))
+        var deferred = s
+        deferred.complete(mixed, reply: "@silent", at: 6.1)
+        deferred.observe(snapshot(7, "StaticText 入场 25 人\nTextField 补充", proved: false))
+        deferred.observe(snapshot(8, "StaticText 入场 25 人\nTextField 继续补充"))
+        let scheduled = deferred.next(at: 9)
+        #expect(scheduled?.prompt.images.first == Data([8]))
+        s.observe(snapshot(7, "StaticText 入场 25 人\nTextField 补充", proved: false))
+        s.observe(snapshot(8, "StaticText 入场 25 人\nTextField 继续补充"))
+        s.complete(mixed, reply: "@silent", at: 20)
+        let queued = s.next(at: 20)
+        let pending = try #require(queued)
+        #expect(pending.observation.text.contains("入场 25 人") && pending.prompt.images.first == Data([8]))
+    }
+
+    @Test("同帧补读不会重报已发图片，没有有效回答时新证据仅重试一次", arguments: ["before", "after", "blocked", "silent"])
+    func sameFrameOCR(kind: String) throws {
+        var session = Session()
+        session.start(Mission("告诉我画面读数", feedback: .continuous, manualContinuous: true), at: 0)
+        let photo = WindowSnapshot("", at: 1, source: "画面", jpeg: Data([1]), windowIDs: [9], displayedAt: 1)
+        let enriched = WindowSnapshot(
+            "读数 122", at: 2, source: "OCR + 画面", jpeg: Data([1]),
+            hasTextEvidence: true, windowIDs: [9], displayedAt: 1, deferredOCR: true)
+        session.observe(photo)
+        let first = session.next(at: 1)
+        if kind != "after" {
+            session.observe(enriched)
+            #expect(!session.hasNewerObservation)
+        }
+        let blocked = kind == "blocked" || kind == "silent"
+        let reply = kind == "blocked" ? nil : kind == "silent" ? "@silent" : "当前读数 122"
+        session.complete(try #require(first), reply: reply, at: 3)
+        if kind == "after" { session.observe(enriched) }
+        let next = session.next(at: 4)
+        if blocked {
+            let retry = try #require(next)
+            #expect(retry.observation.text == "读数 122")
+            session.complete(retry, reply: "当前读数 122", at: 5)
+        } else {
+            #expect(next == nil && session.messages.last?.text == "当前读数 122")
+        }
+        let extra = session.next(at: 9)
+        #expect(extra == nil)
+    }
+
+    @Test("明确关注走时或控件、未知变化范围和非列表的编辑器仍观察", arguments: ["clock", "field", "visual", "editor", "mixed"])
+    func keepExplicitReading(kind: String) throws {
+        let attention: Set<Mission.Attention> =
+            kind == "clock" ? [.clock] : kind == "visual" ? [.visual] : kind == "field" ? [.selection] : []
+        var s = Session()
+        s.start(
+            Mission(
+                "观察所选范围", feedback: .continuous, attention: attention, manualContinuous: true,
+                listOverview: kind != "editor"), at: 0)
+        for i: UInt8 in 1...2 {
+            let label = kind == "clock" ? "StaticText \(i)秒" : "TextField 字符 \(i)"
+            s.observe(
+                WindowSnapshot(
+                    "Row 甲\nRow 乙\n" + label, at: Double(i), source: "AX + 画面", jpeg: Data([i]),
+                    hasTextEvidence: true, windowIDs: [7], displayedAt: Double(i), textOnlyChange: kind != "mixed")
+            )
+            let next = s.next(at: Double(i))
+            let job = try #require(next)
+            s.complete(job, reply: "取样 \(i)", at: Double(i))
+        }
+    }
+
+    @Test("持续输出在主脑、快筛和复核期间均有重绘时仍核对原取样，随后只处理末帧", arguments: [true, false])
+    @MainActor func reviewOriginalSample(approved: Bool) async throws {
+        let answer = "北区已完成，南区正在装订。"
+        let source = Feed(answer, image: 1)
+        let monitor = Monitor()
+        var cards = [Notice]()
+        monitor.show = { cards.append($0) }
+        defer { monitor.stop() }
+        @Sendable func redraw(_ value: UInt8) async throws {
+            await source.change("新读数 \(value)", image: value)
+            await monitor.refreshSoon()
+            try await waitForMonitor { monitor.session.revision == Int(value) }
+        }
+        let mission = Mission(
+            "持续汇报进度", feedback: .continuous, attention: approved ? [.exact, .stillPresent] : [.exact],
+            manualContinuous: true)
+        monitor.start(
+            mission,
+            source: source, scriptEnabled: true, imageSource: try Endpoint(),
+            screen: { input in
+                #expect(input.answer == answer && input.evidence.contains(answer))
+                #expect(try input.prompt(layer: .screen).images == [Data([1])])
+                try await redraw(3)
+                return .escalate
+            },
+            review: { input in
+                #expect(input.answer == answer && input.evidence.contains(answer))
+                #expect(try input.prompt().images == [Data([1])])
+                try await redraw(4)
+                return approved ? .supported : .insufficient
+            },
+            infer: { job, _ in
+                if job.revision == 1 {
+                    try await redraw(2)
+                    return Inference(
+                        text: "@check\n" + answer, firstToken: 100, total: 120,
+                        sampledFacts: job.retrospective ? "" : nil)
+                }
+                return Inference(text: job.observation.text, firstToken: 0, total: 0)
+            })
+        try await waitForMonitor { monitor.turns.count >= 2 }
+        let first = monitor.turns[0]
+        #expect(monitor.turns.map(\.sampleRevision) == [1, 4])
+        #expect(first.finalRevision == 4 && first.script == "通过" && first.screen == .escalate)
+        #expect(first.review == (approved ? .supported : .insufficient))
+        #expect(first.outcome == (approved ? .published : .blocked))
+        #expect(cards.map(\.body) == (approved ? [answer, "新读数 4"] : ["新读数 4"]))
+        if approved {
+            #expect(first.retrospective && cards.first?.separateSampleLabel == true)
+            #expect(cards.first?.captureTime != nil && cards.first?.following == true)
+        }
+        #expect(monitor.active && monitor.session.messages.map(\.text) == cards.map(\.body))
+    }
+
+    @Test("手选持续输出把已发记录单独交给两层核对，旧回答不能充当当前依据")
+    @MainActor func guardPriorNotices() async throws {
+        let source = Feed("北馆 验收中", image: 1)
+        let monitor = Monitor()
+        defer { monitor.stop() }
+        let first = "上次已经通知的北馆验收"
+        @Sendable func check(_ input: DecisionInput, _ layer: DecisionLayer) throws {
+            let prompt = try input.prompt(layer: layer)
+            let payload = try JSONDecoder().decode([String: String].self, from: Data(prompt.input.utf8))
+            #expect(payload["reported"] == first && !input.evidence.contains(first))
+            #expect(payload["history"] == nil && input.evidence.contains("南馆"))
+            #expect(input.evidence.contains("末尾新增") && !input.evidence.contains("北馆"))
+        }
+        monitor.start(
+            Mission("跟进场馆进度", feedback: .continuous, manualContinuous: true), source: source,
+            scriptEnabled: true,
+            screen: {
+                try check($0, .screen)
+                return .escalate
+            },
+            review: {
+                try check($0, .review)
+                return .insufficient
+            },
+            infer: { job, _ in
+                Inference(text: job.initial ? first : "@check\n北馆仍在验收", firstToken: 0, total: 0)
+            })
+        try await waitForMonitor { monitor.turns.count == 1 }
+        await source.change("北馆 验收中\n南馆 开放", image: 2)
+        monitor.refreshSoon()
+        try await waitForMonitor { monitor.turns.count == 2 }
+        #expect(monitor.turns[1].review == .insufficient && monitor.session.messages.count == 1)
+    }
+
     @Test("局部数值与臆测的合计同轮出现，只把可核对的部分交给后续检查和记忆")
     @MainActor func mixedSummary() async throws {
         let source = Feed("Row 东区库存 3 件\nRow 西区库存 6 件")

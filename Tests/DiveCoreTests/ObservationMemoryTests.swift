@@ -49,6 +49,59 @@ struct ObservationMemoryTests {
         #expect(eta.evidence.contains("1分钟") && eta.evidence.contains("50%"))
     }
 
+    @Test("聚合控件名中的独立计时不属于标题，保留真实测量值、状态变化和用户指定的计时")
+    func compositeTimer() throws {
+        func board(_ time: String, state: String = "正在准备", image: UInt8 = 0) -> WindowSnapshot {
+            let values = [
+                "Button \(state) 测试音频延迟 \(time)", "Image \(state)", "StaticText 测试音频延迟",
+                "StaticText \(time)", "StaticText 工作区",
+            ]
+            return WindowSnapshot(
+                values.joined(separator: "\n"), at: Double(image), source: "AX + 画面", jpeg: Data([image]),
+                hasTextEvidence: true, recurringMotion: true, windowIDs: [1], displayedAt: Double(image))
+        }
+        let mode = Mission("告诉我实质变化", feedback: .continuous, manualContinuous: true)
+        let a = board("59秒")
+        let b = board("1分0秒", image: 1)
+        #expect(b.canMergeVisualChanges(from: a, for: mode))
+        let pair = b.comparisonLines(from: a.text, for: mode)
+        #expect(pair.before == pair.after)
+        let timed = Mission("汇报计时", feedback: .continuous, attention: [.clock], manualContinuous: true)
+        #expect(!b.canMergeVisualChanges(from: a, for: timed))
+        #expect(!board("1分0秒", state: "等待确认", image: 2).canMergeVisualChanges(from: a, for: mode))
+        let measurement = WindowSnapshot("Button 网络延迟 3秒\nStaticText 3秒", at: 1)
+        let measured = measurement.comparisonLines(from: "Button 网络延迟 1秒\nStaticText 1秒", for: mode)
+        #expect(measured.before != measured.after)
+    }
+
+    @Test("手选持续输出保留长画面中的列表行，后续去重参考不会进入复核依据")
+    func mixedScreenContext() throws {
+        let menu = String(repeating: "Button 打开导航\n", count: 90)
+        let rows = (1...34).map { "Row 展厅 \($0) 布展中" }
+        let page = menu + rows.joined(separator: "\n") + String(repeating: "\nStaticText 说明文字", count: 500)
+        var s = Session()
+        s.start(Mission("逐项汇报", feedback: .continuous, manualContinuous: true), at: 0)
+        for i: UInt8 in 1...2 {
+            let image = WindowSnapshot(
+                page + "\nStaticText 南楼 \(i) 件", at: Double(i), source: "AX + 画面", jpeg: Data([i]),
+                coverage: "只读取了部分内容", hasTextEvidence: true, windowIDs: [8], displayedAt: Double(i))
+            s.observe(image)
+            let pending = s.next(at: Double(i))
+            let job = try #require(pending)
+            let request = job.observationPrompt(markFindings: true)
+            #expect(request.images == [Data([i])])
+            if i == 1 {
+                #expect(rows.allSatisfy(request.input.contains))
+                #expect(request.input.contains("南楼 1 件") && request.input.contains(image.coverage))
+                #expect(request.input.count < 4000)
+                s.complete(job, reply: "刚才概括的布展状态", at: 1.2)
+            } else {
+                #expect(request.input.contains("刚才概括的布展状态") && request.input.contains("南楼"))
+                #expect(!job.reviewEvidence.contains("刚才概括的布展状态") && !request.input.contains(rows[0]))
+            }
+        }
+    }
+
     @Test("多次忽略走时后单独出现错误，不把积累的计时差异再发给模型")
     func clockDrift() throws {
         var s = Session()
@@ -571,6 +624,13 @@ extension ObservationMemoryTests {
     func unchangedTransition() throws {
         let job = try #require(try transition("Row 车厢 3 人 北侧", "Row 车厢 北侧"))
         #expect(job.evidence.contains("3 人 → 未显示"))
+        let identical = DecisionInput(
+            task: "有增减时告诉我", evidence: "东区 68% 北区 68%", answer: "东区从 68% 增至 68%",
+            reported: "东区 68%")
+        for layer: DecisionLayer in [.screen, .review] {
+            let check = try identical.prompt(layer: layer, structured: true)
+            #expect(check.system.contains("同一单位") && check.system.contains("增减"))
+        }
         for text in ["北侧人数从未显示 → 未显示", "人数 3 人变为 3 人", "水位 -1.5 → -1.5 米"] {
             #expect(job.proposal(text)?.needsReview == true)
             #expect(Analysis.needsIndependentCheck(text))

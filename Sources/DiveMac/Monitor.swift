@@ -242,6 +242,7 @@ package final class Monitor {
     /// A withheld reply is a session status, never a notification containing unverified content.
     package var waitingDetail: String? {
         guard active, control == nil, session.status == .observing || session.status == .unchanged,
+            lastNotice?.kind != .summary, lastNotice?.kind != .event,
             let turn = turns.last, turn.sessionID == sessionID, turn.outcome == .blocked
         else { return nil }
         let reason = turn.errors.isEmpty ? "本轮结果未通过检查" : "本轮检查未完成"
@@ -767,14 +768,17 @@ package final class Monitor {
                 }
                 if self.control == nil { self.pendingTurn?.stage = .publish }
                 let previous = self.session.messages.last?.id
-                if job.retrospective && !self.session.requiresHistoricalLabel(job) {
+                if job.reportsSample {
+                    self.pendingTurn?.retrospective = self.session.requiresHistoricalLabel(job)
+                } else if job.retrospective && !self.session.requiresHistoricalLabel(job) {
                     self.pendingTurn?.retrospective = false
                     self.pendingTurn?.revalidated = self.session.hasNewerObservation
                 }
                 let following = self.session.hasNewerObservation && job.mission.feedback == .continuous
                 self.session.complete(
                     job, reply: checked.text, at: self.now, review: checked.verdict,
-                    reasoningTokens: reasoningTokens)
+                    reasoningTokens: reasoningTokens,
+                    detailSubjects: checked.text == response.text ? response.detailSubjects : [])
                 guard run == self.run else { return }
                 let wasStreaming = self.draft != nil
                 self.draft = nil
@@ -907,6 +911,7 @@ package final class Monitor {
         text: String, verdict: Review?
     )? {
         let reply = response.text
+        guard !job.reportsSample || session.isCurrent(job) else { return nil }
         guard control == nil, let proposal = job.proposal(reply) else { return (reply, nil) }
         let body = proposal.text
         let changed = "画面已更新，部分原文仍可独立核对。"
@@ -926,7 +931,10 @@ package final class Monitor {
         }
 
         var needsSeparation: Bool {
-            guard session.requiresHistoricalLabel(job), let facts = response.sampledFacts else { return false }
+            guard !job.reportsSample, session.requiresHistoricalLabel(job), let facts = response.sampledFacts
+            else {
+                return false
+            }
             return facts != body
         }
         func checkSample() async throws -> (text: String, verdict: Review?)? {
@@ -1017,14 +1025,19 @@ package final class Monitor {
         let kind: DecisionInput.Kind = action == nil ? .claim : action?.kind == .done ? .completion : .action
         let snapshot = controlEvidence ?? (action == nil ? job.observation : sample?.observation)
         guard let snapshot else { throw ActionError.changed }
-        let evidence =
-            (focusedEvidence?.label ?? (action == nil && controlEvidence == nil ? job.evidence : snapshot.text))
-            .trimmingCharacters(
-                in: .whitespacesAndNewlines)
+        let material: String
+        if let focusedEvidence {
+            material = focusedEvidence.label
+        } else if action != nil || controlEvidence != nil {
+            material = snapshot.text
+        } else {
+            material = job.checksOverview ? job.reviewEvidence : job.evidence
+        }
+        let evidence = material.trimmingCharacters(in: .whitespacesAndNewlines)
         let input = DecisionInput(
             task: job.mission.instruction, evidence: evidence, answer: candidate, kind: kind,
             changesOnly: job.mission.feedback == .continuous && !job.initial && !job.changes.isEmpty,
-            history: job.followUpHistory,
+            history: job.followUpHistory, reported: job.reported,
             visual: !session.isCurrent(job)
                 ? nil
                 : control == nil
@@ -1032,7 +1045,7 @@ package final class Monitor {
                     : DecisionInput.SharedImages(window: controlEvidence, source: imageSource),
             change: action == nil ? job.singleChange : nil,
             attention: job.mission.attention, stopText: job.mission.stopText, controlAuthorized: controlAuthorized,
-            selectionProof: focusedEvidence?.proof)
+            selectionProof: focusedEvidence?.proof, checksOverview: job.checksOverview)
         reviewDuration = nil
         try Task.checkCancellation()
         if scriptEnabled {
@@ -1117,8 +1130,8 @@ package final class Monitor {
             kind == .claim
             ? DecisionInput(
                 task: input.task, evidence: controlEvidence?.text ?? job.reviewEvidence, answer: candidate,
-                history: job.followUpHistory,
-                visual: session.isCurrent(job) ? input.visual : nil) : input
+                history: job.followUpHistory, reported: job.reported,
+                visual: session.isCurrent(job) ? input.visual : nil, checksOverview: job.checksOverview) : input
         let verdict = try await consult(.review, reviewer, finalInput)
         try await finishPendingRead()
         guard verdict == .supported else {

@@ -240,6 +240,14 @@ extension GeneralObservationTests {
         let log = String(repeating: "早先的输出\n", count: 3200) + "最新读数"
         #expect(WindowSnapshot(log, at: 0).text == String(log.suffix(16_000)))
         #expect(WindowSnapshot("短正文", at: 0).excerpt(limit: 100) == "短正文")
+        let items = (1...80).map { "Row 区域 \($0) " + String(repeating: "有降雨记录", count: 14) }
+        let split = WindowSnapshot(items.joined(separator: "\n") + "\n" + body, at: 0, source: "AX + 画面")
+        for limit in [16_000, 15_000] {
+            let excerpt = split.excerpt(limit: limit)
+            let kept = Set(excerpt.components(separatedBy: "\n"))
+            #expect(excerpt.count <= limit && excerpt.hasSuffix(recent))
+            #expect(items.filter { kept.contains($0) }.count == items.count)
+        }
     }
 }
 

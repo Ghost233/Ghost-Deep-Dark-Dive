@@ -453,8 +453,10 @@ extension AppDelegate {
             if mode == .focus { panel.mount(CommandView(desk: desk)) } else { panel.mount(LiveView(desk: desk)) }
             panel.present(on: screen)
             try? await Task.sleep(for: .milliseconds(100))
+            // Direct sendEvent calls bypass the system's mouse routing.
+            guard !panel.ignoresMouseEvents, !panel.isOpaque, panel.backgroundColor == .clear else { exit(1) }
             let start = panel.frame
-            let title = CGPoint(x: 45, y: start.height - 24)
+            let title = CGPoint(x: mode == .live ? start.width - 125 : 45, y: start.height - 18)
             panel.sendEvent(mouse(panel, .leftMouseDown, title))
             guard panel.outline?.isVisible == true else {
                 print("标题栏未开始拖动", mode)
@@ -465,10 +467,12 @@ extension AppDelegate {
             panel.sendEvent(mouse(panel, .leftMouseUp, CGPoint(x: 10, y: title.y + 18)))
             guard panel.frame == moved, panel.outline == nil else { exit(1) }
             let corner = CGPoint(x: 3, y: 3)
-            let change = CGPoint(x: -49, y: 34)
+            let change = CGPoint(x: -49, y: -24)
             panel.sendEvent(mouse(panel, .leftMouseDown, corner))
             panel.sendEvent(mouse(panel, .leftMouseDragged, change))
-            guard let resized = panel.outline?.frame, resized.size != moved.size, panel.frame == moved else {
+            guard let resized = panel.outline?.frame, resized.width > moved.width, resized.height > moved.height,
+                panel.frame == moved
+            else {
                 exit(1)
             }
             let escape = NSEvent.keyEvent(

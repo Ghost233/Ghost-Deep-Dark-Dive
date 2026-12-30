@@ -29,8 +29,10 @@ package actor ScopeReader: SampleSource {
         let included: [CGWindowID]
         let excluded: [pid_t]
         var regions = [CGRect]()
+        var lastFrame: TimeInterval?
         var displayedAt: TimeInterval?
         var lastOCR: TimeInterval?
+        var needsOCR = false
         var filter = FrameFilter()
         var lines: [ScreenLine] = []
         var image: Data?
@@ -221,6 +223,7 @@ package actor ScopeReader: SampleSource {
         var text = [String]()
         var images = [Data]()
         var changed = false
+        var deferredOCR = false
         var foundBody = false
         var displayedAt: TimeInterval?
         for (index, display) in displays.enumerated() {
@@ -262,26 +265,32 @@ package actor ScopeReader: SampleSource {
             let captured = try surface.feed.current()
             let parts = identified.isEmpty ? [] : regions.flatMap(\.rects)
             let bounds = identified.isEmpty ? display.frame : parts.reduce(CGRect.null) { $0.union($1) }
-            if surface.displayedAt != captured.displayedAt || parts != surface.regions {
+            var fresh: CGImage?
+            if surface.lastFrame != captured.displayedAt || parts != surface.regions {
                 let image = try captured.image()
                 let frame =
                     identified.isEmpty ? image : try VisionReader.mask(image, on: display.frame, keeping: parts)
-                if try surface.filter.changed(frame) {
+                if try surface.filter.changed(frame) || parts != surface.regions {
                     changed = true
                     surface.image = try options.encode(frame)
+                    surface.displayedAt = captured.displayedAt
                     surface.lines = []
-                    if reading == .automatic, start - (surface.lastOCR ?? -.infinity) >= 1,
-                        await VisionReader.recognizerReady()
-                    {
-                        surface.lastOCR = start
-                        surface.lines = (try? VisionReader.lines(frame)) ?? []
-                    }
+                    surface.needsOCR = reading == .automatic
+                    fresh = frame
                 }
-                surface.displayedAt = captured.displayedAt
+                surface.lastFrame = captured.displayedAt
                 surface.regions = parts
-                surfaces[id] = surface
             }
-            displayedAt = max(displayedAt ?? 0, captured.displayedAt)
+            if surface.needsOCR, let image = surface.image, start - (surface.lastOCR ?? -.infinity) >= 1,
+                await VisionReader.recognizerReady()
+            {
+                surface.needsOCR = false
+                surface.lastOCR = start
+                surface.lines = (try? fresh.map(VisionReader.lines) ?? VisionReader.lines(in: image)) ?? []
+                if fresh == nil && !surface.lines.isEmpty { deferredOCR = true }
+            }
+            surfaces[id] = surface
+            if let time = surface.displayedAt { displayedAt = max(displayedAt ?? 0, time) }
             let names = Set(owners.map(\.app)).sorted()
             let grouped = DesktopLayout.group(
                 surface.lines, on: bounds, windows: owners, matching: identified)
@@ -299,7 +308,8 @@ package actor ScopeReader: SampleSource {
             text.joined(separator: "\n"), at: start, source: source,
             jpeg: images.first, coverage: "\(text.count) 块屏幕 · 仅可见部分",
             extraImages: Array(images.dropFirst()), hasTextEvidence: foundBody,
-            windowIDs: Set(visible.flatMap { $0.map { $0.target.id } }).sorted(), displayedAt: displayedAt)
+            windowIDs: Set(visible.flatMap { $0.map { $0.target.id } }).sorted(), displayedAt: displayedAt,
+            deferredOCR: deferredOCR && !changed)
         return Sample(
             observation: snapshot, window: label,
             readTime: ProcessInfo.processInfo.systemUptime - start, visualChanged: changed)
@@ -396,7 +406,9 @@ package actor ScopeReader: SampleSource {
             recurringMotion: samples.count == 1 && first.observation.recurringMotion,
             windowIDs: windowIDs.sorted(),
             displayedAt: samples.compactMap { $0.observation.displayedAt }.max(),
-            textOnlyChange: samples.count == 1 && first.observation.textOnlyChange
+            textOnlyChange: samples.count == 1 && first.observation.textOnlyChange,
+            deferredOCR: samples.contains { $0.observation.deferredOCR }
+                && !samples.contains(where: \.visualChanged)
         )
         return Sample(
             observation: snapshot, window: label,

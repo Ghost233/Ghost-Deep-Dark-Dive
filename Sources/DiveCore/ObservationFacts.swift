@@ -240,6 +240,32 @@ extension Analysis {
         return directFacts(in: text, excluding: []) == text
     }
 
+    /// With an image, only exact, unambiguous AX rows are eligible. Keep a whole answer
+    /// intact if even one line is prose, a qualifier or a report from another source.
+    func listFacts(in answer: String) -> [(line: String, key: String)]? {
+        guard mission.listOverview, reportsSample, followUp == nil, transientSignals.isEmpty,
+            !mission.tracksVisualDetails, observation.hasAXLabels, observation.hasTextEvidence,
+            observation.images.count == 1, observation.windowIDs.count == 1, observation.displayedAt != nil,
+            !answer.isEmpty, answer.count <= 4096
+        else { return nil }
+        let lines = answer.components(separatedBy: "\n")
+        let rows = observation.text.split(separator: "\n").filter { $0.hasPrefix("Row ") }
+        guard Set(lines).isSubset(of: Set(rows.map { String($0.dropFirst(4)) })) else { return nil }
+        let filter = AXComparison(for: mission)
+        func key(_ row: String) -> String {
+            Self.factKey(filter.fields(row).joined(), ax: true)
+        }
+        let counts = Dictionary(grouping: rows, by: { key(String($0)) })
+        var facts = [(line: String, key: String)]()
+        for line in lines {
+            let value = key("Row " + line)
+            guard counts[value]?.count == 1, value.utf8.count <= 512, value.contains(where: \.isLetter)
+            else { return nil }
+            facts.append((line, value))
+        }
+        return facts
+    }
+
     private func unseenParts(in answer: String) -> [String]? {
         guard !visibleFacts.isEmpty, observation.images.isEmpty, let parts = factParts(in: answer) else {
             return nil
@@ -259,11 +285,19 @@ extension Analysis {
     }
 
     func repeatsVisibleFacts(_ text: String) -> Bool {
-        unseenParts(in: text)?.isEmpty == true
+        guard !visibleFacts.isEmpty else { return false }
+        if let rows = listFacts(in: text) { return rows.allSatisfy { visibleFacts.contains($0.key) } }
+        return unseenParts(in: text)?.isEmpty == true
     }
 
     /// Remove previously delivered rows only when every remaining assertion stands on its own.
     package func newFacts(in answer: String) -> String? {
+        guard !visibleFacts.isEmpty else { return nil }
+        if !mission.requiresExactFormat, let rows = listFacts(in: answer) {
+            let added = rows.filter { !visibleFacts.contains($0.key) }
+            guard !added.isEmpty, added.count < rows.count else { return nil }
+            return added.map(\.line).joined(separator: "\n")
+        }
         guard let parts = unseenParts(in: answer), !parts.isEmpty else { return nil }
         let remaining = parts.joined(separator: "；")
         return directFacts(in: remaining, excluding: []) == remaining ? remaining : nil
