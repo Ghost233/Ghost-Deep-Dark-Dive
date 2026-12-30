@@ -24,9 +24,12 @@ struct WelcomeView: View {
                             .foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 9) {
-                        ModelConnection(desk: desk, title: "连接本机模型")
+                        ModelConnection(desk: desk, title: "连接本机接口")
+                        if !desk.issue.isEmpty {
+                            Text(desk.issue).font(.callout).foregroundStyle(.orange)
+                        }
                         if desk.validModel {
-                            Text("应用不含模型。请启动本机的 OpenAI 兼容服务，确认它不会转发数据。也可以稍后在设置里配置。")
+                            Text("应用不含模型。请启动可信的本机 OpenAI 兼容服务，也可以稍后在设置里配置。")
                                 .font(.callout).foregroundStyle(.secondary)
                         } else {
                             Text(ModelError.invalidEndpoint.localizedDescription).font(.callout)

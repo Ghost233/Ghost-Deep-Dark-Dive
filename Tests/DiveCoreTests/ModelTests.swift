@@ -23,6 +23,14 @@ struct ModelTests {
 
     @Test("普通 SSE 只展示正文，拒绝截断流和多个工具")
     func streamReply() throws {
+        var interrupted = ChatStream()
+        do {
+            try interrupted.accept(#"data: {"error":{"message":"fixture-not-for-display"}}"#)
+            Issue.record("服务端流式错误不能当作有效回复")
+        } catch {
+            let hint = ModelError.message(for: error)
+            #expect(hint.contains("接口已响应") && !hint.contains("fixture-not-for-display"))
+        }
         var stream = ChatStream()
         try stream.accept(#"data: {"choices":[{"delta":{"reasoning_content":"推理内容"}}]}"#)
         #expect(stream.text.isEmpty)

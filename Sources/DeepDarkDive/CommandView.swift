@@ -510,7 +510,7 @@ struct CommandView: View {
                     metricsVisible.toggle()
                 }.foregroundStyle(metricsVisible ? Color.dive : .secondary)
             } else {
-                Text(desk.mode.acts ? "实验性操作" : "本机 · 只读")
+                Text(desk.mode.acts ? "实验性操作" : "只读观察")
             }
             Menu {
                 if !desk.settings && desk.monitor.session.status == .stopped {

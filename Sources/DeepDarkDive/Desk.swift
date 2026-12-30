@@ -109,6 +109,7 @@ final class Desk {
     var address: String {
         didSet {
             if oldValue != address {
+                access.edit(.main, value: "")
                 editing()
                 cancelCheck()
                 connection = ""
@@ -118,6 +119,7 @@ final class Desk {
     var model: String {
         didSet {
             if oldValue != model {
+                access.revoke(.main)
                 editing()
                 cancelCheck()
                 connection = ""
@@ -130,14 +132,20 @@ final class Desk {
             guard decisions != oldValue else { return }
             editing()
             cancelCheck()
-            if decisions.screen != oldValue.screen { results[.screen] = nil }
-            if decisions.review != oldValue.review { results[.review] = nil }
+            for layer in [DecisionLayer.screen, .review] {
+                let slot: ModelRole = layer == .screen ? .screen : .review
+                let old = layer == .screen ? oldValue.screen : oldValue.review
+                let route = layer == .screen ? decisions.screen : decisions.review
+                if route != old { results[layer] = nil }
+                if route.address != old.address { access.edit(slot, value: "") }
+                if route.api != old.api || route.model != old.model { access.revoke(slot) }
+            }
         }
     }
     var results = [DecisionLayer: String]()
     private(set) var testingLayer: DecisionLayer?
     private var checkTask: Task<Void, Never>?
-    var checking: Bool { checkTask != nil }
+    var checking: Bool { checkTask != nil || !access.saving.isEmpty }
     var issue = ""
     var canReadAX = false
     var canReadPixels = false
@@ -154,10 +162,12 @@ final class Desk {
     var quit: () -> Void = {}
 
     private let defaults: UserDefaults
+    let access: ModelAccess
     var showsWelcome = false
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, keychain: ModelKeychain = ModelKeychain()) {
         self.defaults = defaults
+        access = ModelAccess(defaults: defaults, keychain: keychain)
         capture =
             defaults.data(forKey: "captureOptions")
             .flatMap { try? JSONDecoder().decode(CaptureOptions.self, from: $0) } ?? .init()
@@ -175,6 +185,92 @@ final class Desk {
     }
 
     var validModel: Bool { (try? Endpoint(address, model: model)) != nil }
+
+    func route(_ role: ModelRole) -> DecisionRoute {
+        switch role {
+        case .main:
+            var primary = DecisionRoute(address: address)
+            primary.model = model
+            primary.enabled = true
+            return primary
+        case .screen: return decisions.screen
+        case .review: return decisions.review
+        }
+    }
+
+    func requiresConfirmation(_ role: ModelRole) -> Bool {
+        let config = route(role)
+        guard let endpoint = try? config.endpoint() else { return false }
+        return config.api != .chat || endpoint != (try? Endpoint())
+    }
+
+    func confirmed(_ role: ModelRole) -> Bool {
+        let config = route(role)
+        guard let endpoint = try? config.endpoint() else { return false }
+        return !requiresConfirmation(role) || access.approved(role, endpoint: endpoint, api: config.api)
+    }
+
+    func confirm(_ role: ModelRole, allowed: Bool) {
+        let config = route(role)
+        guard let endpoint = try? config.endpoint() else { return }
+        editing()
+        cancelCheck()
+        access.approve(role, endpoint: allowed ? endpoint : nil, api: config.api)
+    }
+
+    func editKey(_ role: ModelRole, value: String) {
+        guard access.draft(role) != value else { return }
+        editing()
+        cancelCheck()
+        connection = ""
+        if role != .main { results[role == .screen ? .screen : .review] = nil }
+        access.edit(role, value: value, base: try? Endpoint(route(role).address).base)
+    }
+
+    func saveKey(_ role: ModelRole, remove: Bool) async {
+        guard let base = try? Endpoint(route(role).address).base else { return }
+        let draft = access.draft(role)
+        editing()
+        cancelCheck()
+        do {
+            try await access.save(role, base: base, remove: remove)
+            guard (try? Endpoint(route(role).address).base) == base, draft == access.draft(role) else { return }
+            if remove { access.revoke(role) }
+            access.clearDraft(role)
+            connection = ""
+            if role != .main { results[role == .screen ? .screen : .review] = nil }
+        } catch {
+            issue = ModelError.message(for: error)
+        }
+    }
+
+    // Check every enabled destination before planning, warming a capture or
+    // opening a target. Synthetic tests and catalogue requests carry no task.
+    private func authorizedConnections() -> [(ModelRole, Endpoint)]? {
+        var destinations: [(ModelRole, Endpoint)] = []
+        for role in ModelRole.allCases {
+            let config = route(role)
+            guard config.enabled else { continue }
+            guard let endpoint = try? config.endpoint(), confirmed(role) else {
+                let reason =
+                    (try? config.endpoint()) == nil
+                    ? "请检查\(role.label)的本机接口和模型名。"
+                    : "请先确认\(role.label)的接口和模型可以接收任务内容。"
+                showConnectionIssue(role, reason)
+                return nil
+            }
+            destinations.append((role, endpoint))
+        }
+        return destinations
+    }
+
+    private func showConnectionIssue(_ role: ModelRole, _ message: String) {
+        page = role == .main ? .model : .defense
+        settings = true
+        idleStatus = "未启动"
+        issue = message
+        reveal()
+    }
 
     func finishWelcome(openPermissions: Bool) {
         guard showsWelcome, validModel else { return }
@@ -355,7 +451,13 @@ final class Desk {
             }
             do {
                 let start = ProcessInfo.processInfo.systemUptime
-                let verdict = try await judge(layer)(Self.testClaim)
+                let role: ModelRole = layer == .screen ? .screen : .review
+                let config = route(role)
+                let endpoint = try config.endpoint()
+                let key = try await access.resolve(role, base: endpoint.base)
+                try Task.checkCancellation()
+                let client = ModelClient(endpoint: endpoint, settings: config.generation, apiKey: key)
+                let verdict = try await client.decide(Self.testClaim, api: config.api, layer: layer)
                 try Task.checkCancellation()
                 let time = String(format: "%.2f 秒", ProcessInfo.processInfo.systemUptime - start)
                 let expected: Review = layer == .screen ? .escalate : .contradicted
@@ -390,11 +492,14 @@ final class Desk {
             do {
                 try Task.checkCancellation()
                 let endpoint = try Endpoint(address, model: model)
-                let client = ModelClient(endpoint: endpoint, settings: modelSettings)
+                let key = try await access.resolve(.main, base: endpoint.base)
+                try Task.checkCancellation()
+                let client = ModelClient(endpoint: endpoint, settings: modelSettings, apiKey: key)
                 let response = try await client.run(Self.testPrompt)
                 try Task.checkCancellation()
                 guard response.text.trimmingCharacters(in: .whitespacesAndNewlines) == Self.testPrompt.input else {
-                    throw ModelError.invalidReply
+                    connection = "接口已响应，但模型未原样返回校验词 \(Self.testPrompt.input)。"
+                    return
                 }
                 let first = response.firstToken.map { String(format: "首字 %.2f 秒", $0) } ?? "已收到回答"
                 connection =
@@ -425,14 +530,6 @@ final class Desk {
         defaults.set(model, forKey: "model")
     }
 
-    private func judge(_ layer: DecisionLayer) throws -> Reviewer {
-        let route = layer == .screen ? decisions.screen : decisions.review
-        let client = try ModelClient(endpoint: route.endpoint(), settings: route.generation) { [weak monitor] in
-            monitor?.received($0)
-        }
-        return { input in try await client.decide(input, api: route.api, layer: layer) }
-    }
-
     func cancelOpening() {
         if opening && revisingTask && monitor.active { monitor.pause() }
         openingTask?.cancel()
@@ -453,13 +550,26 @@ final class Desk {
     }
 
     private func plan(_ instruction: String, revising: Bool) {
+        guard let destinations = authorizedConnections() else { return }
         let desktop = scope == .desktop && !revising
         let front = desktop ? Target.windows().first : nil
         beginOpening("主脑思考中", revising: revising) {
             await self.monitor.finishCancelledRequest()
             try Task.checkCancellation()
+            for (role, target) in destinations {
+                do {
+                    _ = try await self.access.resolve(role, base: target.base)
+                } catch {
+                    try Task.checkCancellation()
+                    self.showConnectionIssue(role, role.label + " · " + ModelError.message(for: error))
+                    return
+                }
+                try Task.checkCancellation()
+            }
+            let endpoint = try Endpoint(self.address, model: self.model)
             let client = try ModelClient(
-                endpoint: Endpoint(self.address, model: self.model), settings: self.modelSettings
+                endpoint: endpoint, settings: self.modelSettings,
+                apiKey: self.access.key(.main, base: endpoint.base)
             ) { event in
                 if !Task.isCancelled, self.opening { self.planningHTTP = event }
             }
@@ -630,10 +740,24 @@ final class Desk {
             }
             issue = ""
             save()
-            let client = ModelClient(endpoint: endpoint, settings: modelSettings) { [weak monitor] event in
+            let client = try ModelClient(
+                endpoint: endpoint, settings: modelSettings, apiKey: access.key(.main, base: endpoint.base)
+            ) { [weak monitor] event in
                 monitor?.received(event)
             }
             let scriptEnabled = decisions.scriptEnabled
+            var imageSource = decisions.sharedImageEndpoint(for: endpoint)
+            func judge(_ layer: DecisionLayer) throws -> Reviewer {
+                let role: ModelRole = layer == .screen ? .screen : .review
+                let config = route(role)
+                let destination = try config.endpoint()
+                let decision = try ModelClient(
+                    endpoint: destination, settings: config.generation,
+                    apiKey: access.key(role, base: destination.base)
+                ) { [weak monitor] in monitor?.received($0) }
+                if !client.hasSameAccess(as: decision) { imageSource = nil }
+                return { input in try await decision.decide(input, api: config.api, layer: layer) }
+            }
             let screener: Reviewer?
             let reviewer: Reviewer?
             do {
@@ -650,7 +774,7 @@ final class Desk {
                 try monitor.startControl(
                     mission, scope: scope, mode: mode, reading: reading, client: client,
                     scriptEnabled: scriptEnabled, screen: screener, review: reviewer,
-                    interaction: plan.interaction, imageSource: decisions.sharedImageEndpoint(for: endpoint))
+                    interaction: plan.interaction, imageSource: imageSource)
             } else {
                 let source =
                     prepared
@@ -660,7 +784,7 @@ final class Desk {
                 monitor.start(
                     mission, source: source, target: scope.label,
                     resume: monitor.session.status == .paused, scriptEnabled: scriptEnabled,
-                    imageSource: decisions.sharedImageEndpoint(for: endpoint), screen: screener,
+                    imageSource: imageSource, screen: screener,
                     review: reviewer
                 ) { job, update in
                     let prompt = job.observationPrompt(

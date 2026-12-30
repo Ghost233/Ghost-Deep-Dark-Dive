@@ -46,6 +46,46 @@ struct LaunchTests {
         func stop() async {}
     }
 
+    @Test("代理按角色、基址、协议和模型单独确认，撤销确认会暂停任务")
+    func proxyConsent() async throws {
+        let suite = "DiveConsent-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let desk = Desk(defaults: defaults)
+        desk.settings = true
+        desk.address = "http://127.0.0.1:3425/v1"
+        desk.model = "local/sample"
+        desk.decisions.screen.address = desk.address
+        desk.decisions.screen.model = desk.model
+        desk.decisions.screen.enabled = true
+        desk.decisions.review = desk.decisions.screen
+        #expect(desk.validModel && !desk.confirmed(.main))
+        desk.confirm(.main, allowed: true)
+        #expect(!desk.confirmed(.screen) && !desk.confirmed(.review))
+        desk.prompt = "不可发送"
+        desk.start()
+        await desk.waitForStart()
+        #expect(desk.settings && desk.page == .defense && desk.issue.contains("快筛"))
+        desk.confirm(.screen, allowed: true)
+        desk.confirm(.review, allowed: true)
+        desk.settings = false
+        let next = Desk(defaults: defaults)
+        #expect(ModelRole.allCases.allSatisfy { next.confirmed($0) })
+        next.decisions.screen.api = .jev
+        #expect(!next.confirmed(.screen) && next.confirmed(.review))
+        next.model = "local/other"
+        #expect(!next.confirmed(.main))
+        next.model = desk.model
+        #expect(!next.confirmed(.main))
+        next.monitor.start(Mission("示例", feedback: .continuous), source: EmptySource()) { _, _ in
+            Issue.record("撤销授权后不应推理")
+            throw ModelError.unavailable
+        }
+        next.confirm(.review, allowed: false)
+        #expect(!next.confirmed(.review) && next.monitor.session.status == .paused)
+        next.stop()
+    }
+
     @Test("首次启动可测试本机接口，完成引导不启动任务，再次打开保留配置且仍为只读")
     func firstRun() throws {
         let suite = "DiveLaunchTests-" + UUID().uuidString

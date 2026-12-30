@@ -30,9 +30,12 @@ struct ChatStream {
             return
         }
         typealias Object = [String: Any]
-        guard !done, let json = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? Object,
-            let choices = json["choices"] as? [Object], choices.count <= 1
+        guard !done, let json = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? Object
         else { throw ModelError.invalidReply }
+        // A gateway can send an error after HTTP 200. Its message might echo
+        // credentials or request data, so never include it in diagnostics.
+        if let error = json["error"], !(error is NSNull) { throw ModelError.serviceError }
+        guard let choices = json["choices"] as? [Object], choices.count <= 1 else { throw ModelError.invalidReply }
         if let timings = json["timings"] as? Object {
             func seconds(_ key: String) -> TimeInterval? {
                 guard let n = timings[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),

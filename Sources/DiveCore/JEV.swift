@@ -12,7 +12,7 @@ package enum Review: String, Sendable {
         case .contradicted: "当前证据与提议矛盾"
         case .insufficient: "当前证据不足，无法核实提议"
         case .unavailable: "复核服务未能完成判断"
-        case .visualOnly: "仅有画面，文字复核没有可用证据。只读看图核对需要所有已启用的防护与主脑共用同一兼容对话接口和模型"
+        case .visualOnly: "仅有画面，文字复核没有可用证据。看图核对需要所有已启用的防护与主脑使用相同的对话接口、模型和密钥"
         }
     }
 

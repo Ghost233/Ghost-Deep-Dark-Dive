@@ -10,7 +10,7 @@ struct ModelSettingsTests {
         return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    @Test("旧配置不启用同模型自查，Magpie 不能接收真实观察内容")
+    @Test("本机接口不按端口拦截，外部分组仍限固定样例，旧配置不启用同模型自查")
     func reviewBoundary() throws {
         let old = Data(
             #"{"effort":"low","thinkingBudget":48,"maxTokens":512,"temperature":0,"reviewModel":"summarymodel","reviewEnabled":true}"#
@@ -19,7 +19,9 @@ struct ModelSettingsTests {
         let pair = DecisionSettings(saved: nil, previous: old, address: Endpoint.defaultAddress)
         #expect(pair.scriptEnabled && !pair.review.enabled)
         #expect(migrated.effort == .low)
-        #expect(throws: ModelError.invalidEndpoint) { try Endpoint("http://127.0.0.1:3425/v1") }
+        let proxy = try Endpoint("http://127.0.0.1:3425/v1", model: "local/example")
+        #expect(proxy.base.port == 3425 && proxy.model == "local/example")
+        #expect(throws: ModelError.invalidEndpoint) { try Endpoint("https://example.org:3425/v1") }
         #expect(throws: ModelError.invalidEndpoint) { try Endpoint(model: "group/jev") }
         let request = try ModelClient.magpieSample()
         #expect(request.url?.absoluteString == "http://127.0.0.1:3425/v1/systemone")

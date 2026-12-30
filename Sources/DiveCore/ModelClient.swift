@@ -64,15 +64,37 @@ package struct ModelClient: Sendable {
     }()
 
     private let acceptsSchema = OSAllocatedUnfairLock(initialState: true)
+    private let apiKey: String
     private let onHTTP: (@MainActor @Sendable (HTTPActivity) -> Void)?
 
     package init(
-        endpoint: Endpoint, settings: ModelSettings = ModelSettings(),
+        endpoint: Endpoint, settings: ModelSettings = ModelSettings(), apiKey: String = "",
         onHTTP: (@MainActor @Sendable (HTTPActivity) -> Void)? = nil
     ) {
         self.endpoint = endpoint
         self.settings = settings
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.onHTTP = onHTTP
+    }
+
+    package static func validateAPIKey(_ value: String) throws {
+        guard !value.isEmpty, value.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw ModelError.invalidAPIKey
+        }
+    }
+
+    // Only requests constructed by this client receive its credential. The SDK's
+    // headers and the standalone fixed group sample are never used as a source.
+    private func authenticated(_ request: URLRequest) throws -> URLRequest {
+        guard !apiKey.isEmpty else { return request }
+        try Self.validateAPIKey(apiKey)
+        var result = request
+        result.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
+        return result
+    }
+
+    package func hasSameAccess(as other: ModelClient) -> Bool {
+        endpoint == other.endpoint && apiKey == other.apiKey
     }
 
     private func post<Value>(
@@ -84,7 +106,7 @@ package struct ModelClient: Sendable {
         await onHTTP?(activity)
         do {
             try Task.checkCancellation()
-            let (bytes, response) = try await Self.session.bytes(for: request)
+            let (bytes, response) = try await Self.session.bytes(for: authenticated(request))
             defer { bytes.task.cancel() }
             activity.advance(.headers, code: (response as? HTTPURLResponse)?.statusCode)
             try validate(response)
@@ -155,7 +177,7 @@ package struct ModelClient: Sendable {
 
     private func models() async throws -> Data {
         let request = URLRequest(url: endpoint.base.appending(path: "models"), timeoutInterval: 5)
-        let (bytes, response) = try await Self.session.data(for: request)
+        let (bytes, response) = try await Self.session.data(for: authenticated(request))
         try validate(response)
         return bytes
     }

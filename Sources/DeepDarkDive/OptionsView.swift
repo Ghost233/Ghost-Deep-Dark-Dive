@@ -114,7 +114,7 @@ struct OptionsView: View {
             let planner = try? Endpoint(desk.address, model: desk.model)
             let shared = planner.flatMap { desk.decisions.sharedImageEndpoint(for: $0) } != nil
             Label(
-                shared ? "只读核对可复用主脑已读取的画面。" : "防护只核对文字。看图核对需各层共用主脑的兼容对话接口和模型。",
+                shared ? "各层使用相同密钥时，核对可复用主脑已读取的画面。" : "防护只核对文字。看图核对需各层共用主脑的对话接口、模型和密钥。",
                 systemImage: shared ? "photo" : "text.alignleft"
             )
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -314,16 +314,14 @@ private struct DecisionCard: View {
     @Bindable var desk: Desk
     @Binding var route: DecisionRoute
     let layer: DecisionLayer
-    @State private var names: [String] = []
-    @State private var loading = false
-    @State private var note = ""
+    private var role: ModelRole { layer == .screen ? .screen : .review }
 
     private var name: String { layer == .screen ? "快筛" : "复核" }
     private var testing: Bool { desk.testingLayer == layer }
     private var hint: String {
         if layer == .screen {
             if !route.enabled {
-                return desk.decisions.review.enabled ? "快筛已关。重要提议直接复核。" : "两层模型均未启用。可复制主脑配置或单独选择本机模型。"
+                return desk.decisions.review.enabled ? "快筛已关。重要提议直接复核。" : "两层模型均未启用。可复制主脑的接口和模型，也可单独配置。"
             }
             return desk.decisions.review.enabled
                 ? "有疑点或快筛失败时交给第二层。无疑点的普通事实直接发布。"
@@ -370,14 +368,14 @@ private struct DecisionCard: View {
                         .help("请求直接返回判断。若接口不支持思考参数，取消勾选以使用标准对话。")
                 }
                 Spacer()
-                Button("复制主脑配置") {
+                Button("复制接口和模型") {
                     let keep = route.enabled
                     route = DecisionRoute(address: desk.address)
                     route.model = desk.model
                     route.disableThinking = desk.modelSettings.effort != .server
                     route.enabled = keep
                 }.buttonStyle(.link).font(.callout)
-                    .help("复制主脑接口和模型名，保留当前\(name)开关。")
+                    .help("复制主脑的接口、模型和思考设置。密钥和数据授权各自独立。")
             }
             Grid(alignment: .leading, verticalSpacing: 6) {
                 GridRow {
@@ -385,50 +383,134 @@ private struct DecisionCard: View {
                     TextField(Endpoint.defaultAddress, text: $route.address)
                         .accessibilityLabel("\(name)接口")
                 }
+                APIKeyRow(desk: desk, role: role)
                 GridRow {
                     Text("模型")
-                    HStack(spacing: 6) {
-                        TextField(route.api == .jev ? "本机决策模型名" : "本机对话模型名", text: $route.model)
-                            .accessibilityLabel("\(name)模型名")
-                        Menu {
-                            Button("刷新模型列表") { loading = true }
-                            if !names.isEmpty { Divider() }
-                            ForEach(names, id: \.self) { name in
-                                Button(name) { route.model = name }
-                            }
-                        } label: {
-                            Image(systemName: loading ? "hourglass" : "list.bullet")
-                        }.menuStyle(.borderlessButton).fixedSize().disabled(loading)
-                            .accessibilityLabel("\(name)模型列表")
-                    }
+                    ModelNameField(desk: desk, role: role, model: $route.model)
                 }
             }.textFieldStyle(.roundedBorder)
+            ModelConsent(desk: desk, role: role)
             if route.enabled && !valid {
                 Text("请输入合法的本机接口和模型名。").font(.caption).foregroundStyle(.orange)
             } else if let result = desk.results[layer] {
                 Text(result).font(.caption.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
-            } else if !note.isEmpty {
-                Text(note).font(.caption).foregroundStyle(.secondary)
             }
         }.padding(11).well()
-            .onChange(of: route.address) { clearList() }
-            .onChange(of: route.api) { clearList() }
-            .task(id: loading) {
-                guard loading else { return }
-                defer { if !Task.isCancelled { loading = false } }
-                do {
-                    let client = try ModelClient(endpoint: Endpoint(route.address))
-                    let list = try await client.decisionModels(api: route.api)
-                    try Task.checkCancellation()
-                    names = list
-                    note = list.isEmpty ? "未找到可选的本机模型。" : "已找到 \(list.count) 个模型，点列表选择。"
-                } catch {
-                    if !Task.isCancelled {
-                        names = []
-                        note = "未能读取模型列表，请检查接口。"
-                    }
+    }
+}
+
+private struct APIKeyRow: View {
+    let desk: Desk
+    let role: ModelRole
+
+    var body: some View {
+        let base = try? Endpoint(desk.route(role).address).base
+        let saved = base.map { desk.access.saved(role, base: $0) } ?? false
+        let draft = desk.access.draft(role)
+        GridRow {
+            Text("API 密钥")
+            HStack(spacing: 7) {
+                SecureField(
+                    saved ? "已存入钥匙串，输入可替换" : "可选，免密时留空",
+                    text: Binding(
+                        get: { desk.access.draft(role) }, set: { desk.editKey(role, value: $0) })
+                )
+                .accessibilityLabel(role.label + " API 密钥")
+                .help("只填密钥，无需 Bearer 前缀。未保存的密钥仅本次运行有效。")
+                if desk.access.saving.contains(role) {
+                    ProgressView().controlSize(.small)
+                } else if !draft.isEmpty || saved {
+                    Button(draft.isEmpty ? "移除" : saved ? "更新" : "存入钥匙串") {
+                        Task { await desk.saveKey(role, remove: draft.isEmpty) }
+                    }.buttonStyle(.link).font(.callout)
+                        .disabled(base == nil || desk.checking)
                 }
             }
+        }
+    }
+}
+
+private struct ModelConsent: View {
+    let desk: Desk
+    let role: ModelRole
+
+    var body: some View {
+        let config = desk.route(role)
+        if !desk.access.draft(role).isEmpty {
+            Text("未保存的密钥仅本次运行有效。").font(.caption).foregroundStyle(.secondary)
+        }
+        if let target = try? config.endpoint(), desk.requiresConfirmation(role) {
+            VStack(alignment: .leading, spacing: 5) {
+                if target.base.path.isEmpty {
+                    Text("请核对基址。若服务提供 /v1，请一并填入。").foregroundStyle(.secondary)
+                }
+                Toggle(
+                    "允许此接口和模型接收\(role.label)任务数据",
+                    isOn: Binding(
+                        get: { desk.confirmed(role) }, set: { desk.confirm(role, allowed: $0) })
+                )
+                .toggleStyle(.checkbox).font(.callout).disabled(desk.checking)
+                if !desk.confirmed(role) {
+                    Text("本机代理可能转发指令、文字和画面。请先核实目标。仅测试连接或获取模型列表无需勾选。")
+                        .foregroundStyle(.secondary)
+                }
+            }.font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct ModelNameField: View {
+    let desk: Desk
+    let role: ModelRole
+    @Binding var model: String
+    @State private var names: [String] = []
+    @State private var loading = false
+    @State private var note = ""
+
+    var body: some View {
+        let route = desk.route(role)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField(
+                    role == .main ? Endpoint.defaultModel : route.api == .jev ? "本机决策模型名" : "本机对话模型名", text: $model
+                )
+                .accessibilityLabel(role.label + "模型名")
+                Menu {
+                    Button("刷新模型列表") { loading = true }
+                    if !names.isEmpty { Divider() }
+                    ForEach(names, id: \.self) { name in
+                        Button(name) { model = name }
+                    }
+                } label: {
+                    Image(systemName: loading ? "hourglass" : "list.bullet")
+                }.menuStyle(.borderlessButton).fixedSize().disabled(loading || desk.checking)
+                    .accessibilityLabel(role.label + "模型列表")
+            }
+            if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
+        }
+        .onChange(of: route.address) { clearList() }
+        .onChange(of: route.api) { clearList() }
+        .onChange(of: desk.access.draft(role)) { clearList() }
+        .onChange(of: desk.access.saving.contains(role)) { clearList() }
+        .task(id: loading) {
+            guard loading, route.address == desk.route(role).address else { return }
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                let endpoint = try Endpoint(route.address)
+                let key = try await desk.access.resolve(role, base: endpoint.base)
+                try Task.checkCancellation()
+                let client = ModelClient(endpoint: endpoint, apiKey: key)
+                let list = try await client.decisionModels(api: route.api)
+                try Task.checkCancellation()
+                names = list
+                note = list.isEmpty ? "未找到可选的本机模型。" : "已找到 \(list.count) 个模型，点列表选择。"
+            } catch {
+                if !Task.isCancelled {
+                    names = []
+                    note = ModelError.message(for: error)
+                }
+            }
+        }
     }
 
     private func clearList() {
@@ -446,9 +528,9 @@ struct ModelConnection: View {
         HStack {
             Label(title, systemImage: "desktopcomputer").font(.headline)
             Spacer()
-            Button(desk.checking ? "取消测试" : "测试主脑") {
+            Button(desk.checking && desk.access.saving.isEmpty ? "取消测试" : "测试主脑") {
                 if desk.checking { desk.cancelCheck() } else { desk.checkModel() }
-            }.disabled(desk.monitor.active).controlSize(.small)
+            }.disabled(desk.monitor.active || !desk.access.saving.isEmpty).controlSize(.small)
                 .help("只用示例文字测试主脑，不读取屏幕或调用防护模型。")
         }
         Text("测试仅发送虚构样例“\(Desk.testPrompt.input)”，预期原样返回。")
@@ -458,11 +540,13 @@ struct ModelConnection: View {
                 Text("接口")
                 TextField(Endpoint.defaultAddress, text: $desk.address).accessibilityLabel("主脑接口")
             }
+            APIKeyRow(desk: desk, role: .main)
             GridRow {
                 Text("模型")
-                TextField(Endpoint.defaultModel, text: $desk.model).accessibilityLabel("主脑模型名")
+                ModelNameField(desk: desk, role: .main, model: $desk.model)
             }
         }.textFieldStyle(.roundedBorder)
+        ModelConsent(desk: desk, role: .main)
         if !desk.connection.isEmpty {
             HStack(spacing: 7) {
                 if desk.checking { ProgressView().controlSize(.small) }

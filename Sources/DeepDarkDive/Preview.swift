@@ -18,7 +18,10 @@ enum Preview {
 
     static func render(to directory: URL) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let desk = Desk()
+        let suite = "DivePreview-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { throw CaptureProblem.failed }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let desk = Desk(defaults: defaults)
         desk.address = "http://127.0.0.1:54841/v1"
         desk.model = "summarymodel"
         let target = Target(

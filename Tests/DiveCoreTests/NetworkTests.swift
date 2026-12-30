@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Testing
 
+@testable import DeepDarkDive
 @testable import DiveCore
 @testable import DiveMac
 
@@ -79,6 +80,55 @@ private final class LocalHTTP {
 @MainActor
 @Suite("本地网络边界")
 struct NetworkTests {
+    @Test("测试主脑只发送固定样例，连接成功不能代替用户确认，改地址不携带旧密钥")
+    func credentialScope() async throws {
+        let suite = "DiveAuth-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = try LocalHTTP()
+        let other = try LocalHTTP()
+        defer {
+            first.stop()
+            other.stop()
+        }
+        let data = #"{"choices":[{"message":{"content":"PINE"},"finish_reason":"stop"}]}"#
+        let response =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(data.utf8.count)\r\nConnection: close\r\n\r\n"
+            + data
+        let a = try await first.start(reply: response)
+        let b = try await other.start(reply: response.replacingOccurrences(of: "PINE", with: "LIME"))
+        let desk = Desk(defaults: defaults)
+        desk.address = a.endpoint.base.absoluteString
+        desk.model = "service/example"
+        desk.prompt = "这段任务文字不能发给未确认的服务"
+        desk.editKey(.main, value: "fixture-pin")
+        // A previously scheduled catalogue request may still hold a different URL.
+        #expect(throws: CancellationError.self) {
+            try desk.access.key(.main, base: b.endpoint.base)
+        }
+        desk.checkModel()
+        try await waitForMonitor { !desk.checking }
+        #expect(desk.connection.contains("PINE") && !desk.confirmed(.main))
+        #expect(first.requests == 1 && first.packets.first?.contains("Authorization: Bearer fixture-pin") == true)
+        #expect(first.packets.first?.contains(desk.prompt) == false)
+        desk.start()
+        await desk.waitForStart()
+        #expect(desk.settings && desk.page == .model && !desk.monitor.active && first.requests == 1)
+        desk.confirm(.main, allowed: true)
+        #expect(desk.confirmed(.main))
+        desk.settings = false
+        #expect(!String(describing: defaults.persistentDomain(forName: suite)).contains("fixture-pin"))
+        let fresh = Desk(defaults: defaults)
+        #expect(fresh.access.draft(.main).isEmpty && !fresh.confirmed(.main))
+        desk.address = b.endpoint.base.absoluteString
+        #expect(!desk.confirmed(.main))
+        desk.checkModel()
+        try await waitForMonitor { !desk.checking }
+        #expect(other.requests == 1 && other.packets.first?.lowercased().contains("authorization:") == false)
+        #expect(desk.connection.contains("接口已响应") && !desk.connection.contains("收到 PINE"))
+        desk.stop()
+    }
+
     @Test("工具回合可读回列表结果，越权操作或一次提出多步时不派发")
     func agentLoop() async throws {
         func response(_ calls: [String]) -> String {
@@ -93,7 +143,8 @@ struct NetworkTests {
             #"{"id":"b","type":"function","function":{"name":"select_row","arguments":"{\"id\":\"x2\"}"}}"#
         let server = try LocalHTTP()
         defer { server.stop() }
-        let client = try await server.start(reply: response([list]), second: response([select]))
+        let base = try await server.start(reply: response([list]), second: response([select]))
+        let client = ModelClient(endpoint: base.endpoint, apiKey: "fixture-tools")
         var calls = [String]()
         do {
             try await MacAgent.run(client: client, instruction: "核对展品", input: "展厅", tools: [.list, .select]) {
@@ -111,6 +162,7 @@ struct NetworkTests {
         }
         #expect(calls == ["list_elements", "select_row"])
         #expect(server.requests == 2)
+        #expect(server.packets.allSatisfy { $0.contains("Authorization: Bearer fixture-tools\r\n") })
         let blocked = try LocalHTTP()
         defer { blocked.stop() }
         let invalid = try await blocked.start(reply: response([select, list]))
@@ -166,6 +218,7 @@ struct NetworkTests {
         let client = ModelClient(endpoint: base.endpoint, onHTTP: { phases.append($0) })
         let result = try await client.run(Prompt(system: "规则", input: "样本"))
         #expect(result.text == "正文")
+        #expect(!server.packets[0].lowercased().contains("authorization:"))
         #expect(server.paths == ["POST /v1/chat/completions HTTP/1.1"])
         #expect(phases.map(\.phase) == [.sending, .headers, .reasoning, .streaming, .completed])
         #expect(Set(phases.map(\.id)).count == 1)
@@ -202,8 +255,9 @@ struct NetworkTests {
     func blockRedirect() async throws {
         let server = try LocalHTTP()
         defer { server.stop() }
-        let client = try await server.start(
+        let base = try await server.start(
             reply: "HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n")
+        let client = ModelClient(endpoint: base.endpoint, apiKey: "redirect-sample")
         do {
             _ = try await client.run(Prompt(system: "test", input: "synthetic"))
             Issue.record("不应接受重定向")
@@ -211,6 +265,21 @@ struct NetworkTests {
             #expect(error == .http(307))
         }
         #expect(server.requests == 1)
+    }
+
+    @Test("认证失败给出密钥提示，非法认证头不发请求")
+    func authError() async throws {
+        let server = try LocalHTTP()
+        defer { server.stop() }
+        let base = try await server.start(reply: "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+        let client = ModelClient(endpoint: base.endpoint, apiKey: "bad\r\nextra: header")
+        await #expect(throws: ModelError.invalidAPIKey) { try await client.decisionModels(api: .chat) }
+        #expect(server.requests == 0)
+        await #expect(throws: ModelError.http(401)) { try await base.decisionModels(api: .chat) }
+        #expect(server.requests == 1)
+        for code in [401, 403] {
+            #expect(ModelError.message(for: ModelError.http(code)).contains("密钥"))
+        }
     }
 
     @Test("每次关键复核先确认本机路由，已下线时只发发现请求，不换模型", arguments: [true, false])
@@ -230,7 +299,8 @@ struct NetworkTests {
             "probabilities":{"supported":0.1,"contradicted":0.8,"insufficient":0.1}}}}
             """
         let client = try await server.start(reply: response(catalog), second: response(result))
-        let judge = try ModelClient(endpoint: Endpoint(client.endpoint.base.absoluteString, model: "judge"))
+        let judge = try ModelClient(
+            endpoint: Endpoint(client.endpoint.base.absoluteString, model: "judge"), apiKey: "fixture-judge")
         do {
             let verdict = try await judge.decide(
                 DecisionInput(task: "测试", evidence: "进行中", answer: "完成"), api: .jev)
@@ -240,6 +310,7 @@ struct NetworkTests {
         }
         let expected = ["GET /v1/models HTTP/1.1"] + (ready ? ["POST /v1/systemone HTTP/1.1"] : [])
         #expect(server.paths == expected)
+        #expect(server.packets.allSatisfy { $0.contains("Authorization: Bearer fixture-judge\r\n") })
     }
 
     @Test("复核使用相同回环网络边界，拒绝 HTTP 重定向")
@@ -318,9 +389,10 @@ extension NetworkTests {
         var checks = [HTTPActivity]()
         let routeA = try Endpoint(first.endpoint.base.absoluteString, model: "fast")
         let routeB = try Endpoint(second.endpoint.base.absoluteString, model: "careful")
-        let planner = ModelClient(endpoint: original.endpoint) { checks.append($0) }
-        let fast = ModelClient(endpoint: routeA) { checks.append($0) }
-        let judge = ModelClient(endpoint: shared ? routeA : routeB) { checks.append($0) }
+        let planner = ModelClient(endpoint: original.endpoint, apiKey: " fixture-main ") { checks.append($0) }
+        let fast = ModelClient(endpoint: routeA, apiKey: "fixture-screen") { checks.append($0) }
+        let judge = ModelClient(endpoint: shared ? routeA : routeB, apiKey: "fixture-review") { checks.append($0) }
+        #expect(!fast.hasSameAccess(as: judge))
         let result = try await planner.run(Prompt(system: "测试", input: "进度"))
         #expect(input.scriptIssue(current: WindowSnapshot(result.text, at: 0)) == nil)
         let quick = try await fast.decide(input, api: .chat, layer: .screen)
@@ -331,6 +403,14 @@ extension NetworkTests {
         #expect(main.paths == [request])
         #expect(one.paths == (shared ? [request, request] : [request]))
         #expect(two.paths == (shared ? [] : [request]))
+        for (packet, key) in zip(
+            main.packets + one.packets + two.packets, ["fixture-main", "fixture-screen", "fixture-review"])
+        {
+            let parts = packet.components(separatedBy: "\r\n\r\n")
+            #expect(parts.first?.contains("Authorization: Bearer " + key) == true)
+            #expect(parts.last?.contains("fixture-") == false)
+        }
+        #expect(!String(describing: checks).contains("fixture-"))
         let completed = checks.filter { !$0.running }
         #expect(completed.map(\.model) == [original.endpoint.model, "fast", shared ? "fast" : "careful"])
         #expect(completed.map(\.layer) == [nil, .screen, .review])
@@ -486,7 +566,8 @@ extension NetworkTests {
         let response =
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(data.utf8.count)\r\nConnection: close\r\n\r\n"
             + data
-        let client = try await server.start(reply: unsupported, second: response)
+        let base = try await server.start(reply: unsupported, second: response)
+        let client = ModelClient(endpoint: base.endpoint, apiKey: "fixture-retry")
         let p = Prompt(system: "观察", input: "展示材料", format: format)
         let inference = try await client.run(p)
         #expect(inference.text == "@silent")
@@ -497,6 +578,7 @@ extension NetworkTests {
             Issue.record("第三个请求应当直接返回接口错误")
         } catch let e as ModelError { #expect(e == .http(code)) }
         #expect(server.requests == 3)
+        #expect(server.packets.allSatisfy { $0.contains("Authorization: Bearer fixture-retry\r\n") })
     }
 }
 
